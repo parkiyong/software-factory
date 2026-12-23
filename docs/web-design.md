@@ -4,7 +4,7 @@ Status: Greenfield Specification · Last updated: 2026-12-23
 
 Companion documents:
 - [prd.md](../prd.md): product requirements and user flows.
-- [architecture.md](architecture.md): backend architecture, Postgres event store, durable queue, and pluggable providers.
+- [architecture.md](architecture.md): backend architecture, SQLite event store, durable queue, and pluggable providers.
 
 ---
 
@@ -195,7 +195,7 @@ Pressing `?` outside a text field opens the **Keyboard Shortcuts** dialog listin
   - **Downward growth geometry:** A `ResizeObserver` measures textarea height growth and compresses the starter-chip area below so the composer's top edge stays visually anchored while typing.
   - **IME-safe submit:** `Enter` submits, `Shift+Enter` inserts a newline; tracks `compositionend` timestamps (100 ms guard) so CJK/IME confirmation never triggers accidental submission.
   - **Idempotent submission:** Carries a client-generated `submissionId` UUID regenerated on `pageshow` bfcache restore to prevent duplicate jobs on Back navigation.
-  - **Controls row:** Repository picker (auto-selected when 1 repo exists), Harness selector (**Claude Code**, **OpenCode**, **Antigravity**, **Cursor CLI**, **Grok Build** — defaults to repo preset → workspace default, graying out unconnected harnesses with a link to `/settings/harnesses`), optional Model override input/select, and primary Submit button with spinner.
+  - **Controls row:** Repository picker (auto-selected when 1 repo exists), Harness selector (**Claude Code**, **OpenCode**, **Antigravity**, **Cursor CLI** — defaults to repo preset → workspace default, graying out unconnected harnesses with a link to `/settings/harnesses`), optional Model override input/select, and primary Submit button with spinner.
   - **Starter chips (`STARTERS`):** 4 pills beneath the composer (`Fix a bug`, `Add tests`, `Build a feature`, `Upgrade a dependency`). Clicking one types/fills the template and automatically selects the first `[bracketed placeholder]` range for immediate replacement.
 - **Empty State:** If no repository is enabled yet, shows an `EmptyPane` directing the user to `/repos`.
 
@@ -271,7 +271,7 @@ Container-query responsive (`@container`) so the exact same `JobDetail` componen
 
 ### 5.7 Health (`/health`)
 
-- **Read-only by design:** Renders the latest `heartbeats`, poll/delivery metrics, and snapshot build rows from Postgres without running slow live probes on page load.
+- **Read-only by design:** Renders the latest `heartbeats`, poll/delivery metrics, SQLite DB/WAL size, and snapshot build rows from SQLite without running slow live probes on page load.
 - **Master-Detail `HealthConsole` (`@4xl:grid-cols-[minmax(0,1fr)_380px]`):**
   - Left column: Interactive `listbox` of 5 system checks (`1`–`5` or `J`/`K` selection, animated left primary selection bar, pulsing status dot when `warn` or `error`):
     1. **Reconcile & Queue:** 1-minute scheduler freshness, queue depth, failed step streaks.
@@ -295,7 +295,7 @@ Container-query responsive (`@container`) so the exact same `JobDetail` componen
 
 Persistent left section navigation (`SettingsNav`) across 4 sections:
 1. **General (`/settings`):** Workspace default harness & model, workspace-wide `maxInFlight` concurrency limit, compute cost estimate rate (`USD/hr`), and retention window readout.
-2. **Harnesses (`/settings/harnesses`):** Connection cards (`HarnessCard`) for **Claude Code**, **OpenCode**, **Antigravity**, **Cursor CLI**, and **Grok Build**, each supporting API key entry or guided headless login panel (`LoginPanel` streaming device codes / sign-in links from `connectLogin`), provider-terms notices, and Disconnect actions.
+2. **Harnesses (`/settings/harnesses`):** Connection cards (`HarnessCard`) for **Claude Code**, **OpenCode**, **Antigravity**, and **Cursor CLI**, each supporting API key entry or guided headless login panel (`LoginPanel` streaming sign-in links from `connectLogin`), provider-terms notices, and Disconnect actions.
 3. **Integrations (`/settings/integrations`):**
    - **GitHub App:** Connection status, installation list, polling status, and optional webhook configuration.
    - **Microsoft Teams:** Outbound Workflows webhook URL setup (with "Send test card" action) and optional Bot Framework App credentials for interactive mode.
@@ -324,7 +324,7 @@ Guided step-by-step onboarding hub automatically hidden from the sidebar once al
   - `useNow` provides a single shared ticking clock across relative ages, arrival highlights, and awake compute timers.
 - **Server Actions & Forms:**
   - Mutations run through Next.js Server Actions wrapped in a `useFormAction` / `reachable` helper that handles offline errors gracefully and preserves user-typed drafts on refusal.
-  - Every mutating action writes an event with a client-generated `requestId` / `submissionId` idempotency key and enqueues a Postgres task — `apps/web` never calls Docker or performs external GitHub/Teams writes directly.
+  - Every mutating action writes an event with a client-generated `requestId` / `submissionId` idempotency key and enqueues a SQLite task (waking `worker` via internal ping) — `apps/web` never calls Docker or performs external GitHub/Teams writes directly.
 
 ### 6.2 Web Security & Content Handling
 - **Untrusted sandbox output:** Every string originating from a sandbox (timeline output, diffs, file contents, command stdout/stderr, screenshot captions) is treated as untrusted text, rendered safely without raw HTML injection, with ASCII control characters visibly marked and secret values redacted.

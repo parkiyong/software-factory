@@ -3,7 +3,7 @@
 Status: Greenfield Specification · Last updated: 2026-12-23
 
 Companion documents:
-- [docs/architecture.md](docs/architecture.md): system components, pluggable provider contracts, Postgres event store & durable task queue, sandbox driver protocol, and security model.
+- [docs/architecture.md](docs/architecture.md): system components, pluggable provider contracts, SQLite WAL event store & durable task queue, sandbox driver protocol, and security model.
 - [docs/web-design.md](docs/web-design.md): dashboard information architecture, visual design system, component specifications, keyboard shortcuts, and live interaction model.
 
 ---
@@ -17,16 +17,16 @@ Engineering teams that use coding agents every day want agents working through t
 
 In addition, when an autonomous agent hits an ambiguity or gets stuck, most tooling forces engineers to either dig through raw stdout logs or discard the session and start over.
 
-**Software Factory solves this:** a self-hosted, single-stack platform running on your team's internal network via Docker Compose. It picks up work from GitHub Issues, Microsoft Teams, or its own web dashboard (with a pluggable source interface ready for additional issue trackers); runs each job in an isolated local sandbox with the coding agent of your choice; survives process or container crashes without losing progress; and lets any engineer inspect, steer, or take over a job directly from the browser with zero sign-in friction.
+**Software Factory solves this:** a lightweight, self-hosted, two-container stack (`web` + `worker`, backed by embedded SQLite) running on your team's internal network via Docker Compose. It picks up work from GitHub Issues, Microsoft Teams, or its own web dashboard (with a pluggable source interface ready for additional issue trackers); runs each job in an isolated local sandbox with the coding agent of your choice; survives process or container crashes without losing progress; and lets any engineer inspect, steer, or take over a job directly from the browser with zero sign-in friction.
 
 ---
 
 ## 2. Who It Is For
 
 - **Product engineering teams (2–20 engineers)** operating on a private/internal network (corporate LAN, VPN, or internal server) who host code and issues on **GitHub.com** and collaborate in **Microsoft Teams**.
-- **Solo builders and technical leads** who want a dedicated, always-on background agent server on an internal Linux host or homelab without SaaS lock-in.
+- **Solo builders and technical leads** who want a dedicated, always-on background agent server on an internal Linux host or homelab with minimal operational overhead and zero SaaS lock-in.
 
-The deployment model is **one self-hosted factory per team** on an internal network. It is not a multi-tenant hosted SaaS.
+The deployment model is **one self-hosted factory per team** on a single internal Linux host. It is not a multi-tenant hosted SaaS.
 
 ---
 
@@ -50,7 +50,8 @@ The deployment model is **one self-hosted factory per team** on an internal netw
 
 #### Platform & Runtime
 - **Node.js 26** and **TypeScript 5 (strict)** across the entire monorepo, managed with native **npm workspaces** (`package-lock.json`; no alternative package managers required).
-- **Self-hosted Docker Compose** stack (`web`, `worker`, `postgres`) designed for an **internal network**.
+- **Embedded SQLite** via Node.js 26's built-in `node:sqlite` in WAL mode — zero external database server to run, tune, or upgrade.
+- **Self-hosted Docker Compose** stack (`web` + `worker` sharing a local named volume) designed for an **internal network**.
 - Outbound internet connectivity is used for LLM provider APIs, GitHub.com, Microsoft Teams, and package registries (respecting standard `HTTP_PROXY` / `HTTPS_PROXY` variables if the internal network uses a corporate proxy).
 - **No public ingress required:** polling is a first-class ingestion mode for GitHub Issues and PR checks/reviews so the factory works behind corporate firewalls with zero inbound ports exposed. Optional webhook endpoints are also provided for teams that route webhooks through an existing internal gateway.
 
@@ -60,7 +61,7 @@ Core external boundaries are defined behind clean TypeScript interfaces so teams
 - **`IssueSourceAdapter`** — Built-in **Dashboard** form and **GitHub Issues** (GitHub.com). Designed as a pluggable adapter registry so external issue trackers (such as Jira, Linear, or YouTrack) can be added cleanly later without touching the pipeline.
 - **`ChatAdapter`** — First implementation: **Microsoft Teams** (Adaptive Cards via outbound webhooks, plus optional interactive Bot Framework endpoint). Extensible to other chat platforms.
 - **`GitHostAdapter`** — First implementation: **GitHub.com** via GitHub App (REST API, installation tokens, Git Data API pushes, PRs, checks, merges, reverts).
-- **`HarnessAdapter`** — Built on the **Agent Client Protocol (ACP)** supporting **Claude Code**, **OpenCode**, **Antigravity**, **Cursor CLI**, and **Grok Build**.
+- **`HarnessAdapter`** — Built on the **Agent Client Protocol (ACP)** supporting **Claude Code**, **OpenCode**, **Antigravity**, and **Cursor CLI**.
 
 #### Job Sources
 - **Dashboard form:** title/task prompt with starter templates, repository selector, harness selector, and model override.
@@ -70,14 +71,13 @@ Core external boundaries are defined behind clean TypeScript interfaces so teams
   - Optional interactive bot mode (`/factory` command, message action, and inline Answer / Approve & Merge buttons) when a Teams Bot messaging endpoint is routed through the organization's gateway.
 
 #### Coding Agent Harnesses
-- Unified ACP harness adapter supporting five coding agents:
+- Unified ACP harness adapter supporting four coding agents:
   - **Claude Code** (`@agentclientprotocol/claude-agent-acp`) — API key or setup token.
   - **OpenCode** (`opencode acp`) — API key (any OpenCode-supported provider) or saved provider login.
   - **Antigravity** (`agy acp --process-per-session`) — Gemini API key (`GEMINI_API_KEY`) or Google Cloud ADC (with clear terms notice if interactive login is used).
   - **Cursor CLI** (`agent --force --approve-mcps acp`) — API key or browser sign-in link.
-  - **Grok Build** (`grok agent --always-approve stdio`) — API key or device-code login.
 - Selection precedence per job: ticket label override (`harness:<id>`, `model:<id>`) > repository default > workspace default.
-- All provider credentials are stored encrypted at rest in Postgres.
+- All provider credentials are stored encrypted at rest in SQLite.
 
 #### Autonomous Pipeline
 - **Explicit job state machine:** `queued → triage → investigating → implementing → verifying → pr`, plus `waiting`, `merged`, and `failed`.
@@ -115,7 +115,7 @@ Full UI/UX specification is defined in [docs/web-design.md](docs/web-design.md).
 
 ### 4.2 Out of Scope (Non-Goals)
 
-- **Multi-tenant SaaS, billing, or user self-registration.** Single-team internal deployment only.
+- **Multi-tenant SaaS, multi-host clustering, billing, or user self-registration.** Single-host internal deployment only.
 - **Built-in identity provider / mandatory login wall.** Runs open on the internal network by default (optional reverse-proxy header attribution supported; full SSO/RBAC can be layered on later via the `IdentityProvider` seam).
 - **Built-in TLS termination or public internet ingress.** No reverse proxy or NAT tunnel is bundled; teams place the stack on their internal LAN/VPN or behind existing corporate infrastructure.
 - **Additional external issue trackers in MVP** (e.g., Jira, Linear). Only Dashboard and GitHub Issues ship initially, while `IssueSourceAdapter` keeps adding new trackers straightforward.
@@ -131,13 +131,13 @@ Full UI/UX specification is defined in [docs/web-design.md](docs/web-design.md).
 ### 5.1 Initial Host Setup
 
 1. Clone the repository on an internal Linux server with Docker Engine and Docker Compose v2 installed.
-2. Run `./scripts/init.sh` (or copy `.env.example` to `.env`) to generate `FACTORY_ENCRYPTION_KEY`, `INTERNAL_RPC_SECRET`, and `POSTGRES_PASSWORD`, and set `FACTORY_PUBLIC_URL` (e.g., `http://factory.internal:3000`).
-3. Run `docker compose up -d`. Postgres starts, schema migrations run automatically, and the web dashboard and worker come online.
+2. Run `./scripts/init.sh` (or copy `.env.example` to `.env`) to generate `FACTORY_ENCRYPTION_KEY` and `INTERNAL_RPC_SECRET`, and set `FACTORY_PUBLIC_URL` (e.g., `http://factory.internal:3000`).
+3. Run `docker compose up -d`. SQLite initializes automatically on the local named volume, schema migrations run on startup, and the web dashboard and worker come online.
 4. Open `FACTORY_PUBLIC_URL` in a browser — no sign-in required.
 5. Complete the guided **Setup Checklist** (`/setup`):
    - Back up `FACTORY_ENCRYPTION_KEY`.
    - Create and install the **GitHub App** on GitHub.com (manifest flow or manual credentials for private networks).
-   - Connect at least one **coding harness** (Claude Code, OpenCode, Antigravity, Cursor CLI, or Grok Build).
+   - Connect at least one **coding harness** (Claude Code, OpenCode, Antigravity, or Cursor CLI).
    - Optionally connect **Microsoft Teams** (Workflows webhook URL for outbound Adaptive Cards, plus optional Bot App credentials for interactive actions).
 6. Open **Repositories** (`/repos`), add a repository from the GitHub App installation, enter any repo setup secrets, and let the factory build the warm Docker snapshot (opening an onboarding recipe PR automatically if `.factory/setup.json` is missing).
 
@@ -180,10 +180,10 @@ Full UI/UX specification is defined in [docs/web-design.md](docs/web-design.md).
 Priority: **P0** (MVP required), **P1** (ships in initial release), **P2** (post-MVP).
 
 ### 6.1 Core Pipeline & Durability
-- **P0** Strict event-sourced job state machine (`STAGE_TRANSITIONS`) stored in Postgres; every state change carries an idempotency key so duplicate or stale events are safely ignored.
-- **P0** Durable Postgres-backed task queue (`FOR UPDATE SKIP LOCKED`, lease heartbeats, retries, cancellation) with zero external broker dependencies.
-- **P0** One sandbox per job attempt; sandbox identifier recorded in Postgres *before* creation so orphan sweeping is guaranteed.
-- **P0** Crash-proof reattachable turns: a worker crash mid-turn never loses or duplicates work; the retried worker reattaches to the sandbox driver's numbered JSONL log starting from the Postgres stream head.
+- **P0** Strict event-sourced job state machine (`STAGE_TRANSITIONS`) stored in SQLite (WAL mode); every state change carries an idempotency key so duplicate or stale events are safely ignored.
+- **P0** Durable SQLite-backed task queue (atomic `BEGIN IMMEDIATE` claiming, lease heartbeats, retries, cancellation) with zero external broker or DB server dependencies.
+- **P0** One sandbox per job attempt; sandbox identifier recorded in SQLite *before* creation so orphan sweeping is guaranteed.
+- **P0** Crash-proof reattachable turns: a worker crash mid-turn never loses or duplicates work; the retried worker reattaches to the sandbox driver's numbered JSONL log starting from the database stream head.
 - **P0** Turn liveness watchdog: revives lost turn runs up to 4 times and enforces a 3-hour hard turn deadline without falsely killing quiet-but-alive turns.
 - **P0** Stop protocol across all sources (label removal, issue closure, dashboard Stop button).
 - **P1** Workspace-wide `maxInFlight` and per-repository concurrency caps.
@@ -196,7 +196,7 @@ Priority: **P0** (MVP required), **P1** (ships in initial release), **P2** (post
 - **P1** Label-based routing for cross-repo work (`repo:<owner/name>`) and harness/model overrides (`harness:<id>`, `model:<id>`).
 
 ### 6.3 Harnesses & Agent Protocol
-- **P0** Unified ACP adapter for **Claude Code**, **OpenCode**, **Antigravity**, **Cursor CLI**, and **Grok Build**.
+- **P0** Unified ACP adapter for **Claude Code**, **OpenCode**, **Antigravity**, and **Cursor CLI**.
 - **P0** In-sandbox `factory-report` MCP server attached to every session (`report_stage`, `ask_question`, `request_pr`, `report_assessment`).
 - **P0** Session continuity across steering, answers, review feedback, and CI fixes (falling back to a structured `resume_context` summary when a harness does not support session reload).
 - **P0** Encrypted storage for API key and supported login credentials per harness.
@@ -225,15 +225,15 @@ Priority: **P0** (MVP required), **P1** (ships in initial release), **P2** (post
 
 - **Durability:** Any single component (`web`, `worker`, or a sandbox container) can be `SIGKILL`ed at any instant without losing or duplicating a job, turn event, PR, merge, or source comment.
 - **Security (Defense in Depth):**
-  - The sandbox never receives GitHub write credentials, Postgres credentials, or `FACTORY_ENCRYPTION_KEY`.
+  - The sandbox never receives GitHub write credentials, database files, or `FACTORY_ENCRYPTION_KEY`.
   - Repo setup secrets are isolated to root-only setup execution before the unprivileged `runner` user starts.
   - All PR diffs, titles, bodies, screenshots, and command outputs are scanned/scrubbed for secret leakage before leaving the sandbox or posting to GitHub.
   - Sandbox containers drop all Linux capabilities (`--cap-drop=ALL`), disable privilege escalation (`no-new-privileges`), enforce CPU/RAM/PID limits, and support optional kernel-isolated runtimes (`runsc` / `kata`).
-- **Network Simplicity:** Works out-of-the-box on an internal network with **outbound-only** internet access (LLM APIs, GitHub.com, Microsoft Teams, package registries). Zero required inbound ports, zero bundled reverse proxy or tunnel.
+- **Network & Ops Simplicity:** Works out-of-the-box on an internal network with **outbound-only** internet access (LLM APIs, GitHub.com, Microsoft Teams, package registries). Zero required inbound ports, zero external database server, zero bundled reverse proxy or tunnel.
 - **Idle Efficiency:** Waiting jobs consume 0% CPU and 0 B RAM (stopped Docker containers).
 - **Performance:** First live event ≤ 15 s from a warm OCI image; dashboard SSE latency ≤ 1 s.
 - **Accessibility & Craft:** WCAG AA 4.5:1 text contrast across light and dark themes, full keyboard operability with centralized shortcut discovery (`?`), and complete `prefers-reduced-motion` support.
-- **Testability:** Pure domain logic (`core`, `events`) tested with zero I/O; in-memory/local fakes for GitHub, Teams, Sandbox, and ACP enable full end-to-end pipeline and crash tests in CI with no external network calls.
+- **Testability:** Pure domain logic (`core`, `events`) tested with zero I/O; in-memory/temp-file SQLite + fakes for GitHub, Teams, Sandbox, and ACP enable full end-to-end pipeline and crash tests in CI with zero Docker or network dependencies.
 - **Retention:** Finished jobs archive after 7 days and prune after 90 days (configurable via `FACTORY_ARCHIVE_AFTER_DAYS` and `FACTORY_RETENTION_DAYS`), while preserving compact spend history.
 
 ---
@@ -244,11 +244,12 @@ Priority: **P0** (MVP required), **P1** (ships in initial release), **P2** (post
 |---|---|---|---|
 | R1 | Host disk exhaustion from Docker OCI layers and stopped job containers | New builds or jobs fail if host fills up | Built-in **Disk Guard** pauses snapshot builds below configurable free-space threshold (default 15%), automatic retired image GC, 3-day TTL on failed job containers, and disk telemetry on `/health` |
 | R2 | Container escape on shared Linux kernel | Untrusted agent code could target host | Hardened Docker defaults (`--cap-drop=ALL`, `no-new-privileges`, non-root `runner`, CPU/RAM/PID caps), `web` never mounts Docker socket, and first-class `SANDBOX_DOCKER_RUNTIME=runsc\|kata` option |
-| R3 | Polling latency & API rate limits on internal-only networks | Slower reaction to GitHub updates or API throttling | Adaptive polling intervals (30–60 s for active PRs/waiting jobs, 2–5 m for issue intake) using conditional `ETag`/`If-None-Match` headers; optional webhooks supported when gateway exists |
-| R4 | ACP harness headless quirks across 5 agents (session reload, MCP injection, cancellation, usage reporting) | Inconsistent steering or cost reporting | Dedicated per-harness launch profiles in `packages/driver`, fallback `resume_context` summary when session reload is unsupported, and per-harness integration tests |
-| R5 | Provider terms for headless/server usage (especially subscription vs. API keys) | Account suspension or auth failures | API key / cloud ADC promoted as primary auth mode for server harnesses (e.g., `GEMINI_API_KEY` / Vertex ADC for Antigravity, provider API keys for OpenCode/Claude/Cursor/Grok), with clear provider-terms notices in `/settings/harnesses` |
-| R6 | Single-host Postgres data loss or lost encryption key | Loss of job history and inability to decrypt stored tokens | Documented `scripts/backup-db.sh` automated dump routine, explicit encryption-key backup step in `/setup`, and `npm run db:reseal` key rotation tooling |
-| R7 | Unauthenticated internal dashboard coordination | Accidental setting changes or conflicting edits on shared LAN | Exclusive single-driver takeover lock with visible operator handle, full activity audit log, optional trusted-proxy header (`X-Forwarded-User`) support, and pluggable `IdentityProvider` seam for future RBAC |
+| R3 | SQLite WAL write contention or unsafe network-filesystem mounting | `SQLITE_BUSY` errors or WAL corruption on NFS/SMB | `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=10000`, `BEGIN IMMEDIATE` writes, 50 ms micro-batching for turn event ingestion, and startup/doc guard requiring a local Linux volume (never NFS/SMB) |
+| R4 | Polling latency & API rate limits on internal-only networks | Slower reaction to GitHub updates or API throttling | Adaptive polling intervals (30–60 s for active PRs/waiting jobs, 2–5 m for issue intake) using conditional `ETag`/`If-None-Match` headers; optional webhooks supported when gateway exists |
+| R5 | ACP harness headless quirks across 4 agents (session reload, MCP injection, cancellation, usage reporting) | Inconsistent steering or cost reporting | Dedicated per-harness launch profiles in `packages/driver`, fallback `resume_context` summary when session reload is unsupported, and per-harness integration tests |
+| R6 | Provider terms for headless/server usage (especially subscription vs. API keys) | Account suspension or auth failures | API key / cloud ADC promoted as primary auth mode for server harnesses (e.g., `GEMINI_API_KEY` / Vertex ADC for Antigravity, provider API keys for OpenCode/Claude/Cursor), with clear provider-terms notices in `/settings/harnesses` |
+| R7 | Single-host SQLite file loss or lost encryption key | Loss of job history and inability to decrypt stored tokens | Documented `scripts/backup-db.sh` hot online SQLite backup routine, explicit encryption-key backup step in `/setup`, and `npm run db:reseal` key rotation tooling |
+| R8 | Unauthenticated internal dashboard coordination | Accidental setting changes or conflicting edits on shared LAN | Exclusive single-driver takeover lock with visible operator handle, full activity audit log, optional trusted-proxy header (`X-Forwarded-User`) support, and pluggable `IdentityProvider` seam for future RBAC |
 
 ---
 
@@ -258,7 +259,7 @@ The system is production-ready when all of the following pass against a target d
 
 1. **Crash suite:** `SIGKILL`ing `worker`, `web`, and active sandbox containers at every stage boundary and mid-turn completes every job with zero lost events and zero duplicate comments, PRs, or merges.
 2. **Polling & webhook chaos:** Duplicate, out-of-order, and dropped webhooks are safely absorbed; running with **webhooks completely disabled** (pure internal polling mode) drives GitHub Issues tickets end-to-end within polling SLAs.
-3. **All five harnesses:** Claude Code, OpenCode, Antigravity, Cursor CLI, and Grok Build each complete a ticket to a merged PR on the demo repository.
+3. **All four harnesses:** Claude Code, OpenCode, Antigravity, and Cursor CLI each complete a ticket to a merged PR on the demo repository.
 4. **Wait and resume:** A job asks a question, its container stops (`0%` CPU/RAM), an answer arrives 24 hours later (via Dashboard, GitHub comment, or Teams), and the same agent session resumes and completes the PR.
 5. **Takeover:** An engineer steers an active turn, takes over the job, reviews the Diff with inline comments, runs a command in the Command box, hands back, and the job merges cleanly.
 6. **Auto-revert:** A merged PR that breaks `main` CI is automatically reverted, and a simulated revert failure raises an Inbox + Teams alert.
