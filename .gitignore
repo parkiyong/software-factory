@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.next/
+out/
+coverage/
+.turbo/
+.env
+.env.local
+.env.*.local
+*.db
+*.db-wal
+*.db-shm
+*.tsbuildinfo
+backups/
+packages/driver/dist/
+apps/web/next-env.d.ts
+.DS_Store

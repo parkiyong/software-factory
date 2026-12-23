@@ -1,0 +1,20 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "composite": true
+  },
+  "include": ["src/**/*.ts"],
+  "references": [
+    { "path": "../chat" },
+    { "path": "../core" },
+    { "path": "../db" },
+    { "path": "../driver" },
+    { "path": "../events" },
+    { "path": "../git-host" },
+    { "path": "../queue" },
+    { "path": "../sandbox" },
+    { "path": "../sources" }
+  ]
+}

@@ -1,0 +1,35 @@
+FROM node:26-bookworm-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages/core/package.json packages/core/
+COPY packages/events/package.json packages/events/
+COPY packages/db/package.json packages/db/
+COPY packages/queue/package.json packages/queue/
+COPY packages/sandbox/package.json packages/sandbox/
+COPY packages/driver/package.json packages/driver/
+COPY packages/git-host/package.json packages/git-host/
+COPY packages/sources/package.json packages/sources/
+COPY packages/chat/package.json packages/chat/
+COPY packages/identity/package.json packages/identity/
+COPY packages/testing/package.json packages/testing/
+COPY apps/worker/package.json apps/worker/
+COPY apps/web/package.json apps/web/
+RUN npm ci
+
+FROM deps AS builder
+WORKDIR /app
+COPY tsconfig.base.json tsconfig.json ./
+COPY packages ./packages
+COPY apps/worker ./apps/worker
+RUN npm run build:driver && npm run build:packages && npm run build:worker
+
+FROM node:26-bookworm-slim AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+RUN mkdir -p /data
+COPY --from=builder /app/package.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages ./packages
+COPY --from=builder /app/apps/worker ./apps/worker
+EXPOSE 4000
+CMD ["sh", "-c", "node packages/db/dist/cli/migrate.js && exec node apps/worker/dist/index.js"]

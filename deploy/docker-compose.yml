@@ -1,0 +1,86 @@
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    container_name: factory-web
+    restart: unless-stopped
+    ports:
+      - "${FACTORY_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      HOSTNAME: "0.0.0.0"
+      PORT: "3000"
+      FACTORY_PUBLIC_URL: "${FACTORY_PUBLIC_URL:-http://localhost:3000}"
+      FACTORY_ENCRYPTION_KEY: "${FACTORY_ENCRYPTION_KEY:?Set FACTORY_ENCRYPTION_KEY in .env}"
+      FACTORY_ENCRYPTION_KEY_PREVIOUS: "${FACTORY_ENCRYPTION_KEY_PREVIOUS:-}"
+      INTERNAL_RPC_SECRET: "${INTERNAL_RPC_SECRET:?Set INTERNAL_RPC_SECRET in .env}"
+      DATABASE_PATH: "/data/factory.db"
+      WEB_INTERNAL_URL: "http://web:3000"
+      WORKER_INTERNAL_URL: "http://worker:4000"
+      FACTORY_MAX_CONCURRENT_JOBS: "${FACTORY_MAX_CONCURRENT_JOBS:-4}"
+      FACTORY_MIN_DISK_FREE_PCT: "${FACTORY_MIN_DISK_FREE_PCT:-15}"
+      FACTORY_ARCHIVE_AFTER_DAYS: "${FACTORY_ARCHIVE_AFTER_DAYS:-7}"
+      FACTORY_RETENTION_DAYS: "${FACTORY_RETENTION_DAYS:-90}"
+      FACTORY_TRUST_PROXY_HEADERS: "${FACTORY_TRUST_PROXY_HEADERS:-false}"
+      HTTP_PROXY: "${HTTP_PROXY:-}"
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,web,worker}"
+    volumes:
+      - factory_data:/data
+    networks:
+      - factory-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    container_name: factory-worker
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      WORKER_INTERNAL_PORT: "4000"
+      FACTORY_PUBLIC_URL: "${FACTORY_PUBLIC_URL:-http://localhost:3000}"
+      FACTORY_ENCRYPTION_KEY: "${FACTORY_ENCRYPTION_KEY:?Set FACTORY_ENCRYPTION_KEY in .env}"
+      FACTORY_ENCRYPTION_KEY_PREVIOUS: "${FACTORY_ENCRYPTION_KEY_PREVIOUS:-}"
+      INTERNAL_RPC_SECRET: "${INTERNAL_RPC_SECRET:?Set INTERNAL_RPC_SECRET in .env}"
+      DATABASE_PATH: "/data/factory.db"
+      WEB_INTERNAL_URL: "http://web:3000"
+      WORKER_INTERNAL_URL: "http://worker:4000"
+      SANDBOX_PROVIDER: "${SANDBOX_PROVIDER:-docker}"
+      SANDBOX_DOCKER_RUNTIME: "${SANDBOX_DOCKER_RUNTIME:-}"
+      SANDBOX_CPU_CORES: "${SANDBOX_CPU_CORES:-2}"
+      SANDBOX_MEMORY_MB: "${SANDBOX_MEMORY_MB:-4096}"
+      SANDBOX_PIDS_LIMIT: "${SANDBOX_PIDS_LIMIT:-512}"
+      FACTORY_MAX_CONCURRENT_JOBS: "${FACTORY_MAX_CONCURRENT_JOBS:-4}"
+      FACTORY_MIN_DISK_FREE_PCT: "${FACTORY_MIN_DISK_FREE_PCT:-15}"
+      FACTORY_ARCHIVE_AFTER_DAYS: "${FACTORY_ARCHIVE_AFTER_DAYS:-7}"
+      FACTORY_RETENTION_DAYS: "${FACTORY_RETENTION_DAYS:-90}"
+      HTTP_PROXY: "${HTTP_PROXY:-}"
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,web,worker}"
+    volumes:
+      - factory_data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - factory-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/internal/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  factory_data:
+    driver: local
+
+networks:
+  factory-net:
+    driver: bridge
