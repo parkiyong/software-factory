@@ -1,1 +1,1 @@
-export const PACKAGE_NAME = "@factory/identity" as const;
+export * from "./provider.js";

@@ -1,5 +1,7 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { PrRequest, QuestionAsked, StageReport } from "@factory/events";
 import { MergeAssessment } from "@factory/core";
@@ -11,12 +13,20 @@ export interface ReportHooks {
   onPrRequested?: () => void;
 }
 
-export function startReportSocket(
+export async function startReportSocket(
   turnDir: string,
   log: LogWriter,
   hooks: ReportHooks = {},
-): { socketPath: string; close: () => Promise<void> } {
-  const socketPath = path.join(turnDir, "report.sock");
+): Promise<{ socketPath: string; close: () => Promise<void> }> {
+  const defaultPath = path.join(turnDir, "report.sock");
+  const socketPath =
+    Buffer.byteLength(defaultPath, "utf8") > 96
+      ? path.join(
+          os.tmpdir(),
+          `f-rep-${crypto.createHash("sha256").update(turnDir).digest("hex").slice(0, 16)}.sock`,
+        )
+      : defaultPath;
+
   if (fs.existsSync(socketPath)) {
     fs.unlinkSync(socketPath);
   }
@@ -42,7 +52,20 @@ export function startReportSocket(
     });
   });
 
-  server.listen(socketPath);
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      server.off("listening", onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(socketPath);
+  });
+
   return {
     socketPath,
     close: () =>

@@ -14,36 +14,53 @@ export async function followLog(
   const deadline = Date.now() + maxDurationMs;
   let cursor = afterSeq;
   let idleAfterExit = 0;
+  let startupWait = 0;
 
-  while (Date.now() < deadline) {
-    if (fs.existsSync(logPath)) {
-      const content = fs.readFileSync(logPath, "utf8");
-      const lines = content.split("\n");
-      // Ignore incomplete trailing line when file doesn't end with newline.
-      const complete = content.endsWith("\n") ? lines.slice(0, -1) : lines.slice(0, -1);
-      for (const line of complete) {
-        if (!line.trim()) continue;
-        try {
-          const parsed = JSON.parse(line) as { seq?: number };
-          if (typeof parsed.seq === "number" && parsed.seq > cursor) {
-            write(line);
-            cursor = parsed.seq;
-          }
-        } catch {
-          // Skip corrupt line defensively.
+  const drain = (): void => {
+    if (!fs.existsSync(logPath)) return;
+    const content = fs.readFileSync(logPath, "utf8");
+    const lines = content.split("\n");
+    // Ignore incomplete trailing line when file doesn't end with newline.
+    const complete = lines.slice(0, -1);
+    for (const line of complete) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = JSON.parse(line) as { seq?: number };
+        if (typeof parsed.seq === "number" && parsed.seq > cursor) {
+          write(line);
+          cursor = parsed.seq;
         }
+      } catch {
+        // Skip corrupt line defensively.
       }
     }
+  };
+
+  while (Date.now() < deadline) {
+    drain();
 
     const doneMarker = path.join(turnDir, "done");
-    if (fs.existsSync(doneMarker) || readOwnerPid(turnDir) === null) {
+    const hasDone = fs.existsSync(doneMarker);
+    const hasLog = fs.existsSync(logPath);
+    const ownerAlive = readOwnerPid(turnDir) !== null;
+
+    if (hasDone) {
+      drain();
+      idleAfterExit++;
+      if (idleAfterExit >= 2) break;
+    } else if (!ownerAlive && !hasLog) {
+      startupWait++;
+      if (startupWait >= 15) break;
+    } else if (!ownerAlive) {
       idleAfterExit++;
       if (idleAfterExit >= 3) break;
     } else {
       idleAfterExit = 0;
+      startupWait = 0;
     }
     await new Promise((r) => setTimeout(r, pollMs));
   }
 
+  drain();
   return cursor;
 }

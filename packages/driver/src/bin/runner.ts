@@ -60,7 +60,7 @@ export async function runDriverTurn(
   let activeSessionId: string | null = input.sessionId;
   let errorMsg: string | undefined;
 
-  const socket = startReportSocket(turnDir, log, {
+  const socket = await startReportSocket(turnDir, log, {
     onQuestion: () => {
       requestedQuestion = true;
     },
@@ -93,6 +93,21 @@ export async function runDriverTurn(
 
   let nextRpcId = 1;
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+  const failPending = (err: Error): void => {
+    for (const waiter of pending.values()) {
+      waiter.reject(err);
+    }
+    pending.clear();
+  };
+  child.on("error", (err) => {
+    failPending(new Error(`agent process error: ${err.message}`));
+  });
+  child.on("exit", (code, signal) => {
+    if (pending.size > 0) {
+      failPending(new Error(`agent exited unexpectedly (code=${String(code)}, signal=${String(signal)})`));
+    }
+  });
 
   const sendRpc = (method: string, params: unknown): Promise<unknown> =>
     new Promise((resolve, reject) => {

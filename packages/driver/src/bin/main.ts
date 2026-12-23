@@ -33,6 +33,10 @@ async function main(): Promise<void> {
         detached: true,
         stdio: "ignore",
       });
+      if (child.pid) {
+        fs.mkdirSync(turnDir, { recursive: true });
+        fs.writeFileSync(path.join(turnDir, "owner.pid"), `${child.pid}\n`, "utf8");
+      }
       child.unref();
       const res: StartResult = { pid: child.pid ?? 0, alreadyRunning: false };
       process.stdout.write(`${JSON.stringify(res)}\n`);
