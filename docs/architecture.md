@@ -190,7 +190,7 @@ Unifies ticket intake, status write-back, comment reply ingestion, and stop dete
 
 ```ts
 export interface IssueSourceAdapter {
-  readonly kind: string; // "dashboard" | "github" | future adapters (e.g., "jira", "linear")
+  readonly kind: string; // "dashboard" | "github" | future adapters (e.g., "jira", "youtrack")
   readonly displayName: string;
   isConfigured(ctx: SourceContext): Promise<boolean>;
 
@@ -218,7 +218,7 @@ export interface IssueSourceAdapter {
    - **Write-back:** Posts comments containing hidden idempotency markers (`<!-- factory:event:<id> -->`) so retries never duplicate comments. Applies `factory-failed` on terminal failure and updates/closes on merge.
    - **Replies & Stop:** Detects comments authored after a `question.asked` timestamp as human answers; detects removal of the `factory` label or issue closure as a stop signal.
    - **Optional Webhook:** `/api/webhooks/github` verifies GitHub HMAC-SHA256 signatures and deduplicates deliveries on stream `delivery:github:<deliveryId>`.
-3. **Extensibility:** Additional adapters (e.g., Jira Cloud, Linear) implement `IssueSourceAdapter`, register in `SourceRegistry`, and automatically participate in `pollSources`, `advanceJob` write-back effects, `/health` delivery/poll reporting, and `/settings/integrations` without modifying `packages/core`.
+3. **Extensibility:** Additional adapters (e.g., Jira Cloud, GitLab Issues) implement `IssueSourceAdapter`, register in `SourceRegistry`, and automatically participate in `pollSources`, `advanceJob` write-back effects, `/health` delivery/poll reporting, and `/settings/integrations` without modifying `packages/core`.
 
 ### 4.3 `ChatAdapter` (`packages/chat`)
 

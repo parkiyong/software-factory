@@ -499,29 +499,42 @@ export async function handleAdvanceJob(deps: WorkerDeps, _ctx: TaskContext, rawA
             break;
           }
           if (check.state === "failed") {
-            appendEvent(deps.fdb, {
-              stream: `job:${jobId}`,
-              idempotencyKey: `revert-need:${jobId}:${mergeRow.pr_number}`,
-              type: "revert.recorded",
-              actor: "factory",
-              payload: {
-                prNumber: mergeRow.pr_number,
-                revertPrNumber: null,
-                status: "reverted",
-                reason: check.failedLogTail ?? "main checks turned red",
-              },
-            });
+            const failReason = check.failedLogTail ?? "main checks turned red";
             try {
               const rev = await deps.gitHost.revertMerge(jobRow.repo, {
                 prNumber: mergeRow.pr_number,
                 mergeSha: mergeRow.sha,
-                reason: check.failedLogTail ?? "main checks turned red",
+                reason: failReason,
+              });
+              appendEvent(deps.fdb, {
+                stream: `job:${jobId}`,
+                idempotencyKey: `revert-done:${jobId}:${mergeRow.pr_number}`,
+                type: "revert.recorded",
+                actor: "factory",
+                payload: {
+                  prNumber: mergeRow.pr_number,
+                  revertPrNumber: rev.revertPrNumber,
+                  status: "reverted",
+                  reason: failReason,
+                },
               });
               deps.fdb.sqlite
                 .prepare("UPDATE merges SET watch_state = 'reverted', revert_pr_number = ?, updated_at_ms = ? WHERE job_id = ?")
                 .run(rev.revertPrNumber, Date.now(), jobId);
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
+              appendEvent(deps.fdb, {
+                stream: `job:${jobId}`,
+                idempotencyKey: `revert-fail:${jobId}:${mergeRow.pr_number}`,
+                type: "revert.recorded",
+                actor: "factory",
+                payload: {
+                  prNumber: mergeRow.pr_number,
+                  revertPrNumber: null,
+                  status: "revert_failed",
+                  reason: msg,
+                },
+              });
               deps.fdb.sqlite
                 .prepare("UPDATE merges SET watch_state = 'revert_failed', revert_reason = ?, updated_at_ms = ? WHERE job_id = ?")
                 .run(msg, Date.now(), jobId);

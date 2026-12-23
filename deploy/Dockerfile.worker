@@ -26,10 +26,10 @@ RUN npm run build:driver && npm run build:packages && npm run build:worker
 FROM node:26-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-RUN mkdir -p /data
+RUN mkdir -p /data && chown node:node /data && chmod 2775 /data
 COPY --from=builder /app/package.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages ./packages
 COPY --from=builder /app/apps/worker ./apps/worker
 EXPOSE 4000
-CMD ["sh", "-c", "node packages/db/dist/cli/migrate.js && exec node apps/worker/dist/index.js"]
+CMD ["sh", "-c", "umask 0002 && node packages/db/dist/cli/migrate.js && exec node apps/worker/dist/index.js"]

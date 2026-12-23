@@ -58,7 +58,7 @@ The deployment model is **one self-hosted factory per team** on a single interna
 #### Pluggable Architecture
 Core external boundaries are defined behind clean TypeScript interfaces so teams can add or swap backends without modifying the orchestration core:
 - **`SandboxProvider`** — First implementation: **Docker** (local hardened containers + OCI warm images). Extensible to Kata Containers, Firecracker, Kubernetes Pods, or remote sandbox APIs.
-- **`IssueSourceAdapter`** — Built-in **Dashboard** form and **GitHub Issues** (GitHub.com). Designed as a pluggable adapter registry so external issue trackers (such as Jira, Linear, or YouTrack) can be added cleanly later without touching the pipeline.
+- **`IssueSourceAdapter`** — Built-in **Dashboard** form and **GitHub Issues** (GitHub.com). Designed as a pluggable adapter registry so external issue trackers (such as Jira, GitLab Issues, or YouTrack) can be added cleanly later without touching the pipeline.
 - **`ChatAdapter`** — First implementation: **Microsoft Teams** (Adaptive Cards via outbound webhooks, plus optional interactive Bot Framework endpoint). Extensible to other chat platforms.
 - **`GitHostAdapter`** — First implementation: **GitHub.com** via GitHub App (REST API, installation tokens, Git Data API pushes, PRs, checks, merges, reverts).
 - **`HarnessAdapter`** — Built on the **Agent Client Protocol (ACP)** supporting **Claude Code**, **OpenCode**, **Antigravity**, and **Cursor CLI**.
@@ -118,7 +118,7 @@ Full UI/UX specification is defined in [docs/web-design.md](docs/web-design.md).
 - **Multi-tenant SaaS, multi-host clustering, billing, or user self-registration.** Single-host internal deployment only.
 - **Built-in identity provider / mandatory login wall.** Runs open on the internal network by default (optional reverse-proxy header attribution supported; full SSO/RBAC can be layered on later via the `IdentityProvider` seam).
 - **Built-in TLS termination or public internet ingress.** No reverse proxy or NAT tunnel is bundled; teams place the stack on their internal LAN/VPN or behind existing corporate infrastructure.
-- **Additional external issue trackers in MVP** (e.g., Jira, Linear). Only Dashboard and GitHub Issues ship initially, while `IssueSourceAdapter` keeps adding new trackers straightforward.
+- **Additional external issue trackers in MVP** (e.g., Jira, GitLab Issues). Only Dashboard and GitHub Issues ship initially, while `IssueSourceAdapter` keeps adding new trackers straightforward.
 - **Interactive browser PTY terminal.** Dashboard steering and the Command box cover initial takeover; the Docker sandbox provider keeps room for PTY streaming later.
 - **Live preview URLs for apps running inside sandboxes.**
 - **Hard spend caps that kill active jobs.** Spend is tracked and displayed, not hard-enforced.
