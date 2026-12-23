@@ -31,6 +31,7 @@ export default defineConfig({
       "apps/web/**/*.test.{ts,tsx}",
       "tests/**/*.test.ts",
     ],
+    exclude: ["**/node_modules/**", "**/.next/**", "**/dist/**"],
     environment: "node",
     testTimeout: 30_000,
   },

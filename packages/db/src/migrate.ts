@@ -2,9 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 import type { FactoryDb } from "./client.js";
 
-const DEFAULT_MIGRATIONS_DIR = path.resolve(import.meta.dirname, "../drizzle");
+function defaultMigrationsDir(): string {
+  if (typeof import.meta.dirname === "string") {
+    return path.resolve(import.meta.dirname, "../drizzle");
+  }
+  const repoCandidate = path.resolve(process.cwd(), "packages/db/drizzle");
+  if (fs.existsSync(/*turbopackIgnore: true*/ repoCandidate)) return repoCandidate;
+  return path.resolve(process.cwd(), "../../packages/db/drizzle");
+}
 
-export function runMigrations(fdb: FactoryDb, migrationsDir = DEFAULT_MIGRATIONS_DIR): string[] {
+export function runMigrations(fdb: FactoryDb, migrationsDir = defaultMigrationsDir()): string[] {
   fdb.sqlite.exec(`
     CREATE TABLE IF NOT EXISTS _factory_migrations (
       id TEXT PRIMARY KEY,
