@@ -15,7 +15,7 @@
     "test": "vitest run",
     "build": "npm run build:driver && npm run build:packages && npm run build:worker && npm run build:web",
     "build:driver": "npm --workspace=@factory/driver run build",
-    "build:packages": "tsc -b packages/core packages/events packages/db packages/queue packages/sandbox packages/driver packages/git-host packages/sources packages/chat packages/identity packages/testing",
+    "build:packages": "tsc -b packages/core packages/events packages/db packages/workflows packages/sandbox packages/driver packages/git-host packages/sources packages/chat packages/identity packages/testing",
     "build:worker": "npm --workspace=@factory/worker run build",
     "build:web": "npm --workspace=@factory/web run build",
     "db:migrate": "node packages/db/dist/cli/migrate.js",

@@ -4,7 +4,7 @@
     { "path": "./packages/core" },
     { "path": "./packages/events" },
     { "path": "./packages/db" },
-    { "path": "./packages/queue" },
+    { "path": "./packages/workflows" },
     { "path": "./packages/sandbox" },
     { "path": "./packages/driver" },
     { "path": "./packages/git-host" },

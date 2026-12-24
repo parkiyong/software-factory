@@ -1,5 +1,5 @@
 {
-  "name": "@factory/queue",
+  "name": "@factory/workflows",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,6 +12,7 @@
   "dependencies": {
     "@factory/core": "0.1.0",
     "@factory/db": "0.1.0",
+    "@hatchet-dev/typescript-sdk": "1.53.0",
     "zod": "4.6.7"
   }
 }

@@ -12,7 +12,7 @@ export default defineConfig({
       "@factory/core": path.resolve(root, "packages/core/src/index.ts"),
       "@factory/events": path.resolve(root, "packages/events/src/index.ts"),
       "@factory/db": path.resolve(root, "packages/db/src/index.ts"),
-      "@factory/queue": path.resolve(root, "packages/queue/src/index.ts"),
+      "@factory/workflows": path.resolve(root, "packages/workflows/src/index.ts"),
       "@factory/sandbox": path.resolve(root, "packages/sandbox/src/index.ts"),
       "@factory/driver/host": path.resolve(root, "packages/driver/src/host.ts"),
       "@factory/driver": path.resolve(root, "packages/driver/src/index.ts"),
@@ -25,6 +25,7 @@ export default defineConfig({
     },
   },
   test: {
+    globalSetup: ["./packages/testing/src/hatchet-global-setup.ts"],
     include: [
       "packages/**/*.test.ts",
       "apps/worker/**/*.test.ts",
@@ -33,6 +34,7 @@ export default defineConfig({
     ],
     exclude: ["**/node_modules/**", "**/.next/**", "**/dist/**"],
     environment: "node",
-    testTimeout: 30_000,
+    hookTimeout: 120_000,
+    testTimeout: 90_000,
   },
 });
