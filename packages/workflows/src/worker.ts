@@ -82,12 +82,30 @@ export class HatchetWorkerRuntime {
     await new Promise((r) => setTimeout(r, 350));
   }
 
-  async stop(): Promise<void> {
+  async stop(timeoutMs = 5_000): Promise<void> {
     if (!this.started) return;
     this.started = false;
-    await Promise.allSettled(this.workers.map((w) => w.stop()));
-    await Promise.allSettled(this.startPromises);
+    const workers = this.workers;
+    const starts = this.startPromises;
     this.workers = [];
     this.startPromises = [];
+
+    const drain = (async () => {
+      await Promise.allSettled(workers.map((w) => w.stop()));
+      await Promise.allSettled(starts);
+    })();
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        drain,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 }

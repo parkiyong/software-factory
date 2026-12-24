@@ -22,6 +22,7 @@ import type { WorkerDeps } from "../../apps/worker/src/services.js";
 import { handleOpenPr } from "../../apps/worker/src/tasks/pipeline.js";
 
 function initRepo(repoDir: string): void {
+  fs.rmSync(path.join(repoDir, ".git"), { recursive: true, force: true });
   execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
   execFileSync("git", ["config", "user.email", "ci@example.com"], { cwd: repoDir });
   execFileSync("git", ["config", "user.name", "CI"], { cwd: repoDir });
