@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { encodeLine } from "@factory/events";
 import { openPgliteDatabase } from "./client.js";
 import { runMigrations } from "./migrate.js";
-import { listBoard, loadSecrets, saveSecret } from "./queries.js";
+import { listBoard, loadSecrets, loadSettings, saveSecret } from "./queries.js";
 import { keyIdOf, openSealed, seal } from "./sealed.js";
 import {
   appendEvent,
@@ -149,6 +149,107 @@ describe("@factory/db (PostgreSQL)", () => {
       } finally {
         await unsub();
       }
+    } finally {
+      await fdb.close();
+    }
+  });
+
+  it("reseals github_app with github_app:default AAD, preserves zero compute rate, and retains pending commands_unpushed on turn.finished", async () => {
+    const fdb = await tempDb();
+    try {
+      const key1 = "c".repeat(64);
+      const key2 = "d".repeat(64);
+      const sealedGh = seal(key1, "github_app:default", JSON.stringify({ privateKeyPem: "pem-1" }));
+      await fdb.query(
+        `INSERT INTO github_app (id, app_id, slug, html_url, owner_login, client_id, sealed_secrets, created_at_ms)
+         VALUES ('default', 123, 'factory-app', 'https://github.com/apps/factory-app', 'acme', 'cid', $1, $2)`,
+        [sealedGh, Date.now()],
+      );
+      const rotated = await resealAll(fdb, { current: key2, previous: key1 });
+      expect(rotated).toEqual({ updated: 1, current: 0 });
+      const ghRow = await fdb.queryOne<{ sealed_secrets: string }>(
+        "SELECT sealed_secrets FROM github_app WHERE id = 'default'",
+      );
+      expect(JSON.parse(openSealed({ current: key2 }, "github_app:default", ghRow!.sealed_secrets))).toEqual({
+        privateKeyPem: "pem-1",
+      });
+
+      await fdb.query(
+        `INSERT INTO workspace_settings (id, default_harness, max_in_flight, compute_usd_per_hour, updated_at_ms)
+         VALUES ('default', 'claude', 4, '0', $1)`,
+        [Date.now()],
+      );
+      expect((await loadSettings(fdb)).computeUsdPerHour).toBe(0);
+
+      await appendEvent(fdb, {
+        stream: "job:j_cmd",
+        idempotencyKey: "claim:j_cmd",
+        type: "job.claimed",
+        actor: "operator:alice",
+        payload: {
+          jobId: "j_cmd",
+          jobKey: "CMD-1",
+          source: "dashboard",
+          externalId: "ext-cmd-1",
+          sourceUrl: null,
+          repo: "acme/app",
+          title: "Cmd test",
+          description: "Test pending command",
+          harness: "claude",
+          model: null,
+          branch: "factory/cmd-1-a1",
+        },
+      });
+      await appendEvent(fdb, {
+        stream: "attempt:j_cmd#1",
+        idempotencyKey: "turn:req:t_cmd",
+        type: "turn.requested",
+        payload: {
+          turnId: "t_cmd",
+          jobId: "j_cmd",
+          attempt: 1,
+          n: 1,
+          kind: "initial",
+          harness: "claude",
+          model: null,
+          promptNote: null,
+        },
+      });
+      await appendEvent(fdb, {
+        stream: "command:j_cmd#1:cmd_pending",
+        idempotencyKey: "cmd:req:pending",
+        type: "command.requested",
+        actor: "operator:alice",
+        payload: {
+          jobId: "j_cmd",
+          attempt: 1,
+          commandId: "cmd_pending",
+          command: "npm test",
+        },
+      });
+      await appendEvent(fdb, {
+        stream: "attempt:j_cmd#1",
+        idempotencyKey: "turn:fin:t_cmd",
+        type: "turn.finished",
+        payload: {
+          turnId: "t_cmd",
+          jobId: "j_cmd",
+          attempt: 1,
+          outcome: "completed",
+          sessionId: "s1",
+          assessment: null,
+          error: null,
+          inputTokens: 10,
+          outputTokens: 5,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: null,
+        },
+      });
+      const jobRow = await fdb.queryOne<{ commands_unpushed: number | string }>(
+        "SELECT commands_unpushed FROM jobs WHERE id = 'j_cmd'",
+      );
+      expect(Number(jobRow?.commands_unpushed)).toBe(1);
     } finally {
       await fdb.close();
     }

@@ -36,11 +36,12 @@ export async function loadSettings(fdb: FactoryDb): Promise<WorkspaceSettingsRow
       computeUsdPerHour: 0.15,
     };
   }
+  const computeRate = Number(row.compute_usd_per_hour);
   return {
     defaultHarness: HarnessId.parse(row.default_harness),
     defaultModel: row.default_model,
     maxInFlight: Number(row.max_in_flight),
-    computeUsdPerHour: Number(row.compute_usd_per_hour) || 0.15,
+    computeUsdPerHour: Number.isFinite(computeRate) ? computeRate : 0.15,
   };
 }
 

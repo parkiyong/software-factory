@@ -271,7 +271,13 @@ export async function applyEventToProjections(
         ],
       );
       await tx.query(
-        "UPDATE jobs SET commands_unpushed = 0, updated_at_ms = $1 WHERE id = $2",
+        `UPDATE jobs
+         SET commands_unpushed = COALESCE(
+               (SELECT COUNT(*) FROM commands WHERE job_id = $2 AND status = 'pending'),
+               0
+             ),
+             updated_at_ms = $1
+         WHERE id = $2`,
         [ts, String(p.jobId)],
       );
       break;
@@ -631,9 +637,21 @@ export async function resealAll(
   let updated = 0;
   let current = 0;
 
-  const tables: ReadonlyArray<{ table: string; pk: string; col: string; aadFor: (id: string) => string }> = [
+  const tables: ReadonlyArray<{
+    table: string;
+    pk: string;
+    col: string;
+    aadFor: (id: string) => string;
+    fallbackAad?: string;
+  }> = [
     { table: "secrets", pk: "id", col: "sealed_value", aadFor: (id) => `secrets.sealed_value:${id}` },
-    { table: "github_app", pk: "id", col: "sealed_secrets", aadFor: () => "github_app.sealed_secrets" },
+    {
+      table: "github_app",
+      pk: "id",
+      col: "sealed_secrets",
+      aadFor: () => "github_app:default",
+      fallbackAad: "github_app.sealed_secrets",
+    },
     { table: "harness_connections", pk: "harness", col: "sealed_credential", aadFor: (id) => `harness_connections:${id}` },
     { table: "source_connections", pk: "kind", col: "sealed_secrets", aadFor: (id) => `source_connections:${id}` },
     { table: "chat_connections", pk: "kind", col: "sealed_secrets", aadFor: (id) => `chat_connections:${id}` },
@@ -650,7 +668,13 @@ export async function resealAll(
           continue;
         }
         const aad = t.aadFor(row.id);
-        const plaintext = openSealed(ring, aad, row.val);
+        let plaintext: string;
+        try {
+          plaintext = openSealed(ring, aad, row.val);
+        } catch (err) {
+          if (!t.fallbackAad) throw err;
+          plaintext = openSealed(ring, t.fallbackAad, row.val);
+        }
         const next = seal(ring.current, aad, plaintext);
         await tx.query(`UPDATE ${t.table} SET ${t.col} = $1 WHERE ${t.pk} = $2`, [next, row.id]);
         updated++;

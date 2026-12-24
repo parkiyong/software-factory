@@ -259,6 +259,7 @@ describe("acceptance: crash suite", () => {
         },
         "operator:alice",
       );
+      expect(claim.kind).toBe("claimed");
       if (claim.kind !== "claimed") return;
 
       await runtime.start();

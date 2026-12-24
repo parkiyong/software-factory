@@ -66,7 +66,17 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     console.log("Shutting down worker...");
-    server.close();
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        server.closeAllConnections?.();
+        resolve();
+      }, 5_000);
+      timer.unref?.();
+      server.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
     await runtime.stop();
     await deps.fdb.close();
     process.exit(0);
