@@ -1,16 +1,25 @@
-import { integer, sqliteTable, text, uniqueIndex, index } from "drizzle-orm/sqlite-core";
+import {
+  bigint,
+  bigserial,
+  boolean,
+  index,
+  integer,
+  pgTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
 
-export const events = sqliteTable(
+export const events = pgTable(
   "events",
   {
-    seq: integer("seq").primaryKey({ autoIncrement: true }),
+    seq: bigserial("seq", { mode: "number" }).primaryKey(),
     stream: text("stream").notNull(),
     version: integer("version").notNull(),
     idempotencyKey: text("idempotency_key").notNull().unique(),
     type: text("type").notNull(),
     payloadJson: text("payload_json").notNull(),
     actor: text("actor"),
-    createdAtMs: integer("created_at_ms").notNull(),
+    createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
   },
   (t) => [
     uniqueIndex("events_stream_version_idx").on(t.stream, t.version),
@@ -19,7 +28,7 @@ export const events = sqliteTable(
   ],
 );
 
-export const jobs = sqliteTable(
+export const jobs = pgTable(
   "jobs",
   {
     id: text("id").primaryKey(),
@@ -34,11 +43,12 @@ export const jobs = sqliteTable(
     model: text("model"),
     stage: text("stage").notNull(),
     stageCause: text("stage_cause"),
-    stageAtMs: integer("stage_at_ms").notNull(),
+    stageAtMs: bigint("stage_at_ms", { mode: "number" }).notNull(),
     activeAttempt: integer("active_attempt").notNull().default(1),
     branch: text("branch").notNull(),
+    workflowRunId: text("workflow_run_id"),
     driver: text("driver"),
-    driverSinceMs: integer("driver_since_ms"),
+    driverSinceMs: bigint("driver_since_ms", { mode: "number" }),
     dismissedItem: text("dismissed_item"),
     openQuestionJson: text("open_question_json"),
     stopReason: text("stop_reason"),
@@ -50,10 +60,10 @@ export const jobs = sqliteTable(
     revertStatus: text("revert_status"),
     revertReason: text("revert_reason"),
     commandsUnpushed: integer("commands_unpushed").notNull().default(0),
-    claimedAtMs: integer("claimed_at_ms").notNull(),
-    finishedAtMs: integer("finished_at_ms"),
-    archivedAtMs: integer("archived_at_ms"),
-    updatedAtMs: integer("updated_at_ms").notNull(),
+    claimedAtMs: bigint("claimed_at_ms", { mode: "number" }).notNull(),
+    finishedAtMs: bigint("finished_at_ms", { mode: "number" }),
+    archivedAtMs: bigint("archived_at_ms", { mode: "number" }),
+    updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
   },
   (t) => [
     uniqueIndex("jobs_source_ext_idx").on(t.source, t.externalId),
@@ -62,7 +72,7 @@ export const jobs = sqliteTable(
   ],
 );
 
-export const attempts = sqliteTable(
+export const attempts = pgTable(
   "attempts",
   {
     id: text("id").primaryKey(),
@@ -81,13 +91,13 @@ export const attempts = sqliteTable(
     checksTotal: integer("checks_total").notNull().default(0),
     awakeWindowsJson: text("awake_windows_json").notNull().default("[]"),
     note: text("note"),
-    createdAtMs: integer("created_at_ms").notNull(),
-    updatedAtMs: integer("updated_at_ms").notNull(),
+    createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
+    updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
   },
   (t) => [uniqueIndex("attempts_job_n_idx").on(t.jobId, t.attempt)],
 );
 
-export const turns = sqliteTable(
+export const turns = pgTable(
   "turns",
   {
     id: text("id").primaryKey(),
@@ -110,13 +120,13 @@ export const turns = sqliteTable(
     cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
     cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
     costUsd: text("cost_usd"),
-    startedAtMs: integer("started_at_ms").notNull(),
-    endedAtMs: integer("ended_at_ms"),
+    startedAtMs: bigint("started_at_ms", { mode: "number" }).notNull(),
+    endedAtMs: bigint("ended_at_ms", { mode: "number" }),
   },
   (t) => [index("turns_job_idx").on(t.jobId, t.attempt, t.n)],
 );
 
-export const commands = sqliteTable(
+export const commands = pgTable(
   "commands",
   {
     id: text("id").primaryKey(),
@@ -127,13 +137,13 @@ export const commands = sqliteTable(
     exitCode: integer("exit_code"),
     output: text("output").notNull().default(""),
     actor: text("actor"),
-    createdAtMs: integer("created_at_ms").notNull(),
-    finishedAtMs: integer("finished_at_ms"),
+    createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
+    finishedAtMs: bigint("finished_at_ms", { mode: "number" }),
   },
   (t) => [index("commands_job_idx").on(t.jobId, t.createdAtMs)],
 );
 
-export const merges = sqliteTable("merges", {
+export const merges = pgTable("merges", {
   id: text("id").primaryKey(),
   jobId: text("job_id").notNull(),
   attempt: integer("attempt").notNull(),
@@ -145,133 +155,93 @@ export const merges = sqliteTable("merges", {
   watchState: text("watch_state").notNull().default("watching"),
   revertPrNumber: integer("revert_pr_number"),
   revertReason: text("revert_reason"),
-  createdAtMs: integer("created_at_ms").notNull(),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const jobWakes = sqliteTable("job_wakes", {
-  jobId: text("job_id").primaryKey(),
-  wakeAtMs: integer("wake_at_ms").notNull(),
-  kickedAtMs: integer("kicked_at_ms"),
-  reason: text("reason").notNull().default("hint"),
-});
-
-export const taskRuns = sqliteTable(
-  "task_runs",
-  {
-    id: text("id").primaryKey(),
-    taskName: text("task_name").notNull(),
-    idempotencyKey: text("idempotency_key").notNull().unique(),
-    argsJson: text("args_json").notNull(),
-    status: text("status").notNull(),
-    attempt: integer("attempt").notNull().default(0),
-    maxRetries: integer("max_retries").notNull().default(3),
-    timeoutSeconds: integer("timeout_seconds").notNull().default(3600),
-    runAfterMs: integer("run_after_ms").notNull(),
-    workerId: text("worker_id"),
-    leaseUntilMs: integer("lease_until_ms"),
-    cancelRequestedAtMs: integer("cancel_requested_at_ms"),
-    resultJson: text("result_json"),
-    lastError: text("last_error"),
-    createdAtMs: integer("created_at_ms").notNull(),
-    updatedAtMs: integer("updated_at_ms").notNull(),
-  },
-  (t) => [
-    index("task_runs_pending_idx").on(t.status, t.runAfterMs, t.createdAtMs),
-    index("task_runs_lease_idx").on(t.status, t.leaseUntilMs),
-  ],
-);
-
-export const schedulerLocks = sqliteTable("scheduler_locks", {
-  name: text("name").primaryKey(),
-  ownerId: text("owner_id").notNull(),
-  leaseUntilMs: integer("lease_until_ms").notNull(),
-  updatedAtMs: integer("updated_at_ms").notNull(),
-});
-
-export const secrets = sqliteTable("secrets", {
-  id: text("id").primaryKey(), // e.g. "repo:acme/app:NPM_TOKEN"
+export const secrets = pgTable("secrets", {
+  id: text("id").primaryKey(),
   scope: text("scope").notNull(),
   name: text("name").notNull(),
   sealedValue: text("sealed_value").notNull(),
-  allowInChecks: integer("allow_in_checks").notNull().default(0),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  allowInChecks: boolean("allow_in_checks").notNull().default(false),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const workspaceSettings = sqliteTable("workspace_settings", {
-  id: text("id").primaryKey(), // "default"
+export const workspaceSettings = pgTable("workspace_settings", {
+  id: text("id").primaryKey(),
   defaultHarness: text("default_harness").notNull().default("claude"),
   defaultModel: text("default_model"),
   maxInFlight: integer("max_in_flight").notNull().default(4),
   computeUsdPerHour: text("compute_usd_per_hour").notNull().default("0.15"),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const repos = sqliteTable("repos", {
+export const repos = pgTable("repos", {
   fullName: text("full_name").primaryKey(),
-  enabled: integer("enabled").notNull().default(1),
+  enabled: boolean("enabled").notNull().default(true),
   autonomy: text("autonomy").notNull().default("merge_when_confident"),
-  requireReview: integer("require_review").notNull().default(0),
+  requireReview: boolean("require_review").notNull().default(false),
   defaultHarness: text("default_harness"),
   defaultModel: text("default_model"),
   maxInFlight: integer("max_in_flight"),
   onboardingStatus: text("onboarding_status").notNull().default("pending"),
   onboardingPrUrl: text("onboarding_pr_url"),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const recipes = sqliteTable("recipes", {
+export const recipes = pgTable("recipes", {
   id: text("id").primaryKey(),
   repo: text("repo").notNull(),
   sha: text("sha").notNull(),
   rawJson: text("raw_json").notNull(),
   warmKey: text("warm_key").notNull(),
-  createdAtMs: integer("created_at_ms").notNull(),
+  createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
 });
 
-export const repoRecipes = sqliteTable("repo_recipes", {
+export const repoRecipes = pgTable("repo_recipes", {
   repo: text("repo").primaryKey(),
   recipeId: text("recipe_id"),
   warmKey: text("warm_key"),
-  found: integer("found").notNull().default(0),
-  checkedAtMs: integer("checked_at_ms").notNull(),
+  found: boolean("found").notNull().default(false),
+  checkedAtMs: bigint("checked_at_ms", { mode: "number" }).notNull(),
 });
 
-export const baseSnapshots = sqliteTable("base_snapshots", {
+export const baseSnapshots = pgTable("base_snapshots", {
   id: text("id").primaryKey(),
   scriptHash: text("script_hash").notNull(),
   imageTag: text("image_tag"),
   status: text("status").notNull(),
   leaseOwner: text("lease_owner"),
-  leaseAtMs: integer("lease_at_ms"),
+  leaseAtMs: bigint("lease_at_ms", { mode: "number" }),
   error: text("error"),
-  durationMs: integer("duration_ms"),
-  createdAtMs: integer("created_at_ms").notNull(),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  durationMs: bigint("duration_ms", { mode: "number" }),
+  createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const warmSnapshots = sqliteTable("warm_snapshots", {
+export const warmSnapshots = pgTable("warm_snapshots", {
   id: text("id").primaryKey(),
   repo: text("repo").notNull(),
   warmKey: text("warm_key").notNull(),
   imageTag: text("image_tag"),
   status: text("status").notNull(),
   leaseOwner: text("lease_owner"),
-  leaseAtMs: integer("lease_at_ms"),
+  leaseAtMs: bigint("lease_at_ms", { mode: "number" }),
   error: text("error"),
-  durationMs: integer("duration_ms"),
-  createdAtMs: integer("created_at_ms").notNull(),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  durationMs: bigint("duration_ms", { mode: "number" }),
+  createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const heartbeats = sqliteTable("heartbeats", {
+export const heartbeats = pgTable("heartbeats", {
   name: text("name").primaryKey(),
-  atMs: integer("at_ms").notNull(),
+  atMs: bigint("at_ms", { mode: "number" }).notNull(),
   detailJson: text("detail_json").notNull(),
 });
 
-export const githubApp = sqliteTable("github_app", {
-  id: text("id").primaryKey(), // "default"
+export const githubApp = pgTable("github_app", {
+  id: text("id").primaryKey(),
   appId: integer("app_id").notNull(),
   slug: text("slug").notNull(),
   htmlUrl: text("html_url").notNull(),
@@ -279,47 +249,47 @@ export const githubApp = sqliteTable("github_app", {
   clientId: text("client_id").notNull(),
   installationId: integer("installation_id"),
   sealedSecrets: text("sealed_secrets").notNull(),
-  createdAtMs: integer("created_at_ms").notNull(),
+  createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
 });
 
-export const harnessConnections = sqliteTable("harness_connections", {
+export const harnessConnections = pgTable("harness_connections", {
   harness: text("harness").primaryKey(),
   method: text("method").notNull(),
   sealedCredential: text("sealed_credential").notNull(),
   status: text("status").notNull().default("connected"),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const sourceConnections = sqliteTable("source_connections", {
+export const sourceConnections = pgTable("source_connections", {
   kind: text("kind").primaryKey(),
-  enabled: integer("enabled").notNull().default(1),
+  enabled: boolean("enabled").notNull().default(true),
   configJson: text("config_json").notNull(),
   sealedSecrets: text("sealed_secrets"),
   cursor: text("cursor"),
-  lastPollAtMs: integer("last_poll_at_ms"),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  lastPollAtMs: bigint("last_poll_at_ms", { mode: "number" }),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const chatConnections = sqliteTable("chat_connections", {
+export const chatConnections = pgTable("chat_connections", {
   kind: text("kind").primaryKey(),
-  mode: text("mode").notNull(), // "outbound_webhook" | "bot"
-  enabled: integer("enabled").notNull().default(1),
+  mode: text("mode").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
   configJson: text("config_json").notNull(),
   sealedSecrets: text("sealed_secrets").notNull(),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const chatNotifications = sqliteTable("chat_notifications", {
+export const chatNotifications = pgTable("chat_notifications", {
   id: text("id").primaryKey(),
   jobId: text("job_id").notNull(),
   kind: text("kind").notNull(),
   chatKind: text("chat_kind").notNull(),
   externalRefJson: text("external_ref_json"),
-  createdAtMs: integer("created_at_ms").notNull(),
-  updatedAtMs: integer("updated_at_ms").notNull(),
+  createdAtMs: bigint("created_at_ms", { mode: "number" }).notNull(),
+  updatedAtMs: bigint("updated_at_ms", { mode: "number" }).notNull(),
 });
 
-export const prunedJobs = sqliteTable("pruned_jobs", {
+export const prunedJobs = pgTable("pruned_jobs", {
   id: text("id").primaryKey(),
   source: text("source").notNull(),
   externalId: text("external_id").notNull(),
@@ -333,14 +303,14 @@ export const prunedJobs = sqliteTable("pruned_jobs", {
   prUrl: text("pr_url"),
   stopReason: text("stop_reason"),
   awakeJson: text("awake_json").notNull().default("[]"),
-  awakeUntilMs: integer("awake_until_ms"),
-  claimedAtMs: integer("claimed_at_ms").notNull(),
-  finishedAtMs: integer("finished_at_ms"),
-  archivedAtMs: integer("archived_at_ms"),
-  prunedAtMs: integer("pruned_at_ms").notNull(),
+  awakeUntilMs: bigint("awake_until_ms", { mode: "number" }),
+  claimedAtMs: bigint("claimed_at_ms", { mode: "number" }).notNull(),
+  finishedAtMs: bigint("finished_at_ms", { mode: "number" }),
+  archivedAtMs: bigint("archived_at_ms", { mode: "number" }),
+  prunedAtMs: bigint("pruned_at_ms", { mode: "number" }).notNull(),
 });
 
-export const prunedTurns = sqliteTable("pruned_turns", {
+export const prunedTurns = pgTable("pruned_turns", {
   id: text("id").primaryKey(),
   jobId: text("job_id").notNull(),
   attempt: integer("attempt").notNull(),
@@ -350,8 +320,8 @@ export const prunedTurns = sqliteTable("pruned_turns", {
   harness: text("harness").notNull(),
   model: text("model"),
   outcome: text("outcome"),
-  startedAtMs: integer("started_at_ms").notNull(),
-  endedAtMs: integer("ended_at_ms"),
+  startedAtMs: bigint("started_at_ms", { mode: "number" }).notNull(),
+  endedAtMs: bigint("ended_at_ms", { mode: "number" }),
   costUsd: text("cost_usd"),
   inputTokens: integer("input_tokens").notNull().default(0),
   outputTokens: integer("output_tokens").notNull().default(0),
@@ -359,8 +329,8 @@ export const prunedTurns = sqliteTable("pruned_turns", {
   cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
 });
 
-export const retentionCursor = sqliteTable("retention_cursor", {
-  id: text("id").primaryKey(), // "retention"
-  afterAtMs: integer("after_at_ms").notNull(),
+export const retentionCursor = pgTable("retention_cursor", {
+  id: text("id").primaryKey(),
+  afterAtMs: bigint("after_at_ms", { mode: "number" }).notNull(),
   afterJobId: text("after_job_id").notNull(),
 });

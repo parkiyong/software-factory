@@ -11,40 +11,52 @@ function defaultMigrationsDir(): string {
   return path.resolve(process.cwd(), "../../packages/db/drizzle");
 }
 
-export function runMigrations(fdb: FactoryDb, migrationsDir = defaultMigrationsDir()): string[] {
-  fdb.sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS _factory_migrations (
-      id TEXT PRIMARY KEY,
-      applied_at_ms INTEGER NOT NULL
-    );
-  `);
-
-  const applied = new Set(
-    (
-      fdb.sqlite.prepare("SELECT id FROM _factory_migrations").all() as Array<{ id: string }>
-    ).map((row) => row.id),
-  );
-
+export async function runMigrations(
+  fdb: FactoryDb,
+  migrationsDir = defaultMigrationsDir(),
+): Promise<string[]> {
   if (!fs.existsSync(migrationsDir)) {
     throw new Error(`migrations directory not found: ${migrationsDir}`);
   }
 
-  const files = fs
-    .readdirSync(migrationsDir)
-    .filter((f) => f.endsWith(".sql"))
-    .sort((a, b) => a.localeCompare(b));
-
-  const newlyApplied: string[] = [];
-  for (const file of files) {
-    if (applied.has(file)) continue;
-    const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
-    fdb.runImmediate(() => {
-      fdb.sqlite.exec(sql);
-      fdb.sqlite
-        .prepare("INSERT INTO _factory_migrations (id, applied_at_ms) VALUES (?, ?)")
-        .run(file, Date.now());
-    });
-    newlyApplied.push(file);
+  const useAdvisoryLock = fdb.dialect === "postgres";
+  if (useAdvisoryLock) {
+    await fdb.query("SELECT pg_advisory_lock(hashtext('factory_migrations'))");
   }
-  return newlyApplied;
+
+  try {
+    await fdb.exec(`
+      CREATE TABLE IF NOT EXISTS _factory_migrations (
+        id TEXT PRIMARY KEY,
+        applied_at_ms BIGINT NOT NULL
+      );
+    `);
+
+    const appliedRows = await fdb.query<{ id: string }>("SELECT id FROM _factory_migrations");
+    const applied = new Set(appliedRows.map((row) => row.id));
+
+    const files = fs
+      .readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort((a, b) => a.localeCompare(b));
+
+    const newlyApplied: string[] = [];
+    for (const file of files) {
+      if (applied.has(file)) continue;
+      const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
+      await fdb.transaction(async (tx) => {
+        await tx.exec(sql);
+        await tx.query(
+          "INSERT INTO _factory_migrations (id, applied_at_ms) VALUES ($1, $2)",
+          [file, Date.now()],
+        );
+      });
+      newlyApplied.push(file);
+    }
+    return newlyApplied;
+  } finally {
+    if (useAdvisoryLock) {
+      await fdb.query("SELECT pg_advisory_unlock(hashtext('factory_migrations'))").catch(() => {});
+    }
+  }
 }

@@ -1,27 +1,29 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { openDatabase } from "./client.js";
+import { encodeLine } from "@factory/events";
+import { openPgliteDatabase } from "./client.js";
 import { runMigrations } from "./migrate.js";
 import { listBoard, loadSecrets, saveSecret } from "./queries.js";
 import { keyIdOf, openSealed, seal } from "./sealed.js";
-import { appendEvent, appendTurnLines, rebuildProjections, resealAll, VersionConflict } from "./store.js";
-import { encodeLine } from "@factory/events";
+import {
+  appendEvent,
+  appendTurnLines,
+  EVENTS_NOTIFY_CHANNEL,
+  rebuildProjections,
+  resealAll,
+  VersionConflict,
+} from "./store.js";
 
-function tempDb() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "factory-db-test-"));
-  const file = path.join(dir, "test.db");
-  const fdb = openDatabase(file);
-  runMigrations(fdb);
-  return { dir, file, fdb };
+async function tempDb() {
+  const fdb = await openPgliteDatabase();
+  await runMigrations(fdb);
+  return fdb;
 }
 
-describe("@factory/db", () => {
-  it("appends idempotently, checks expectedVersion, and rebuilds projections deterministically", () => {
-    const { dir, fdb } = tempDb();
+describe("@factory/db (PostgreSQL)", () => {
+  it("appends idempotently, checks expectedVersion, and rebuilds projections deterministically", async () => {
+    const fdb = await tempDb();
     try {
-      const r1 = appendEvent(fdb, {
+      const r1 = await appendEvent(fdb, {
         stream: "job:j1",
         idempotencyKey: "claim:j1",
         type: "job.claimed",
@@ -41,7 +43,7 @@ describe("@factory/db", () => {
         },
       });
       expect(r1.duplicate).toBe(false);
-      const r1Dup = appendEvent(fdb, {
+      const r1Dup = await appendEvent(fdb, {
         stream: "job:j1",
         idempotencyKey: "claim:j1",
         type: "job.claimed",
@@ -51,7 +53,7 @@ describe("@factory/db", () => {
       expect(r1Dup.duplicate).toBe(true);
       expect(r1Dup.event.seq).toBe(r1.event.seq);
 
-      expect(() =>
+      await expect(
         appendEvent(fdb, {
           stream: "job:j1",
           idempotencyKey: "bad-ver",
@@ -59,16 +61,16 @@ describe("@factory/db", () => {
           expectedVersion: 99,
           payload: { from: "queued", to: "implementing", cause: "agent_report" },
         }),
-      ).toThrow(VersionConflict);
+      ).rejects.toThrow(VersionConflict);
 
-      appendEvent(fdb, {
+      await appendEvent(fdb, {
         stream: "job:j1",
         idempotencyKey: "stage:j1:1",
         type: "job.stage_changed",
         expectedVersion: 1,
         payload: { from: "queued", to: "implementing", cause: "agent_report" },
       });
-      appendEvent(fdb, {
+      await appendEvent(fdb, {
         stream: "attempt:j1#1",
         idempotencyKey: "turn:req:t1",
         type: "turn.requested",
@@ -88,27 +90,25 @@ describe("@factory/db", () => {
         encodeLine(1, "2026-12-23T12:00:00.000Z", "stage.reported", { stage: "implementing", summary: "Working" }),
         encodeLine(2, "2026-12-23T12:00:01.000Z", "agent.text", { text: "Hello", role: "assistant" }),
       ];
-      const added = appendTurnLines(fdb, "t1", lines);
+      const added = await appendTurnLines(fdb, "t1", lines);
       expect(added).toHaveLength(2);
-      // Duplicate replay yields 0 new rows.
-      expect(appendTurnLines(fdb, "t1", lines)).toHaveLength(0);
+      expect(await appendTurnLines(fdb, "t1", lines)).toHaveLength(0);
 
-      const before = listBoard(fdb);
+      const before = await listBoard(fdb);
       expect(before).toHaveLength(1);
       expect(before[0]?.stage).toBe("implementing");
 
-      const { replayed } = rebuildProjections(fdb);
+      const { replayed } = await rebuildProjections(fdb);
       expect(replayed).toBe(5);
-      const after = listBoard(fdb);
+      const after = await listBoard(fdb);
       expect(after).toEqual(before);
     } finally {
-      fdb.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      await fdb.close();
     }
   });
 
-  it("seals secrets with AAD binding and supports zero-downtime key rotation", () => {
-    const { dir, fdb } = tempDb();
+  it("seals secrets with AAD binding and supports zero-downtime key rotation", async () => {
+    const fdb = await tempDb();
     try {
       const key1 = "a".repeat(64);
       const key2 = "b".repeat(64);
@@ -117,34 +117,40 @@ describe("@factory/db", () => {
       expect(openSealed({ current: key1 }, "col:one", blob)).toBe("super-secret");
       expect(() => openSealed({ current: key1 }, "col:two", blob)).toThrow();
 
-      saveSecret(fdb, key1, "repo:acme/app", "API_TOKEN", "tok-123", true);
-      expect(loadSecrets(fdb, { current: key1 }, "repo:acme/app")).toEqual({ API_TOKEN: "tok-123" });
+      await saveSecret(fdb, key1, "repo:acme/app", "API_TOKEN", "tok-123", true);
+      expect(await loadSecrets(fdb, { current: key1 }, "repo:acme/app")).toEqual({ API_TOKEN: "tok-123" });
 
-      const rotated = resealAll(fdb, { current: key2, previous: key1 });
+      const rotated = await resealAll(fdb, { current: key2, previous: key1 });
       expect(rotated).toEqual({ updated: 1, current: 0 });
-      expect(loadSecrets(fdb, { current: key2 }, "repo:acme/app")).toEqual({ API_TOKEN: "tok-123" });
-      expect(resealAll(fdb, { current: key2 })).toEqual({ updated: 0, current: 1 });
+      expect(await loadSecrets(fdb, { current: key2 }, "repo:acme/app")).toEqual({ API_TOKEN: "tok-123" });
+      expect(await resealAll(fdb, { current: key2 })).toEqual({ updated: 0, current: 1 });
     } finally {
-      fdb.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      await fdb.close();
     }
   });
 
-  it("creates consistent online SQLite hot backups", async () => {
-    const { dir, fdb } = tempDb();
-    const backupFile = path.join(dir, "backup.db");
+  it("emits native PostgreSQL LISTEN/NOTIFY notifications on event commits", async () => {
+    const fdb = await tempDb();
     try {
-      saveSecret(fdb, "k".repeat(64), "repo:a/b", "S", "val");
-      await fdb.backupTo(backupFile);
-      const copy = openDatabase(backupFile);
+      const received: string[] = [];
+      const unsub = await fdb.listen(EVENTS_NOTIFY_CHANNEL, (payload) => {
+        received.push(payload);
+      });
       try {
-        expect(loadSecrets(copy, { current: "k".repeat(64) }, "repo:a/b")).toEqual({ S: "val" });
+        const res = await appendEvent(fdb, {
+          stream: "repo:acme/app",
+          idempotencyKey: "repo:add:acme/app",
+          type: "repo.added",
+          actor: "operator:alice",
+          payload: { repo: "acme/app" },
+        });
+        await new Promise((r) => setTimeout(r, 50));
+        expect(received).toContain(String(res.event.seq));
       } finally {
-        copy.close();
+        await unsub();
       }
     } finally {
-      fdb.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      await fdb.close();
     }
   });
 });

@@ -2,29 +2,24 @@ import { openDatabase } from "../client.js";
 import { runMigrations } from "../migrate.js";
 import { rebuildProjections } from "../store.js";
 
-const dbPath = process.env.DATABASE_PATH ?? "./data/factory.db";
+const databaseUrl = process.env.DATABASE_URL ?? "postgresql://factory:factory@localhost:5432/factory";
 const checkOnly = process.argv.includes("--check");
-const fdb = openDatabase(dbPath);
+const fdb = openDatabase(databaseUrl);
 try {
-  runMigrations(fdb);
-  const snapshotBefore = checkOnly
-    ? JSON.stringify({
-        jobs: fdb.sqlite.prepare("SELECT * FROM jobs ORDER BY id").all(),
-        attempts: fdb.sqlite.prepare("SELECT * FROM attempts ORDER BY id").all(),
-        turns: fdb.sqlite.prepare("SELECT * FROM turns ORDER BY id").all(),
-        commands: fdb.sqlite.prepare("SELECT * FROM commands ORDER BY id").all(),
-        merges: fdb.sqlite.prepare("SELECT * FROM merges ORDER BY id").all(),
-      })
-    : null;
-  const { replayed } = rebuildProjections(fdb);
-  if (checkOnly && snapshotBefore !== null) {
-    const snapshotAfter = JSON.stringify({
-      jobs: fdb.sqlite.prepare("SELECT * FROM jobs ORDER BY id").all(),
-      attempts: fdb.sqlite.prepare("SELECT * FROM attempts ORDER BY id").all(),
-      turns: fdb.sqlite.prepare("SELECT * FROM turns ORDER BY id").all(),
-      commands: fdb.sqlite.prepare("SELECT * FROM commands ORDER BY id").all(),
-      merges: fdb.sqlite.prepare("SELECT * FROM merges ORDER BY id").all(),
+  await runMigrations(fdb);
+  const readSnapshot = async () =>
+    JSON.stringify({
+      jobs: await fdb.query("SELECT * FROM jobs ORDER BY id"),
+      attempts: await fdb.query("SELECT * FROM attempts ORDER BY id"),
+      turns: await fdb.query("SELECT * FROM turns ORDER BY id"),
+      commands: await fdb.query("SELECT * FROM commands ORDER BY id"),
+      merges: await fdb.query("SELECT * FROM merges ORDER BY id"),
     });
+
+  const snapshotBefore = checkOnly ? await readSnapshot() : null;
+  const { replayed } = await rebuildProjections(fdb);
+  if (checkOnly && snapshotBefore !== null) {
+    const snapshotAfter = await readSnapshot();
     if (snapshotBefore !== snapshotAfter) {
       console.error("Projection drift detected during db:rebuild --check!");
       process.exitCode = 1;
@@ -35,5 +30,5 @@ try {
     console.log(`Rebuilt projections from ${replayed} events.`);
   }
 } finally {
-  fdb.close();
+  await fdb.close();
 }
