@@ -4,28 +4,35 @@ import path from "node:path";
 import { ChatRegistry } from "@factory/chat";
 import { HARNESSES, HARNESS_IDS, type SandboxId } from "@factory/core";
 import { DriverHost } from "@factory/driver/host";
-import { SqliteTaskQueue } from "@factory/queue";
 import { claimJob, DashboardSourceAdapter, SourceRegistry } from "@factory/sources";
 import {
   createTempDatabase,
+  createTestHatchet,
   FakeGitHubAdapter,
   FakeTeamsAdapter,
   LocalSandboxProvider,
   writeFakeAcpAgent,
 } from "@factory/testing";
-import { handleAdvanceJob, handleRunTurn } from "../../apps/worker/src/tasks/pipeline.js";
 import { describe, expect, it } from "vitest";
+import type { WorkerDeps } from "../../apps/worker/src/services.js";
+import {
+  handleEvaluateJobStep,
+  handleExecuteJobStep,
+  handleRunTurn,
+} from "../../apps/worker/src/tasks/pipeline.js";
 
 describe("acceptance: all 4 harnesses E2E", () => {
   for (const harness of HARNESS_IDS) {
     it(`runs ${HARNESSES[harness].label} (${harness}) and persists session ID and usage`, async () => {
-      const tmpDb = createTempDatabase(`acc-h-${harness}-`);
+      const tmpDb = await createTempDatabase();
+      const th = await createTestHatchet(`acc-h-${harness}`);
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `acc-h-${harness}-`));
       const sandboxes = new LocalSandboxProvider(tmpDir);
       const fakeAcp = writeFakeAcpAgent(path.join(tmpDir, "agent"), "pr");
-      const deps = {
+      const deps: WorkerDeps = {
         fdb: tmpDb.fdb,
-        queue: new SqliteTaskQueue(tmpDb.fdb),
+        hatchet: th.hatchet,
+        workflows: th.workflows,
         sandboxes,
         gitHost: new FakeGitHubAdapter(),
         sources: new SourceRegistry().register(new DashboardSourceAdapter()),
@@ -36,13 +43,16 @@ describe("acceptance: all 4 harnesses E2E", () => {
         baseImageRef: "local",
         archiveAfterDays: 7,
         retentionDays: 90,
-        driverHostFor: (id: SandboxId) => new DriverHost(sandboxes, id, { paths: sandboxes.pathsFor(id), nodeBin: process.execPath }),
-        notifyWebEvents: () => {},
+        driverHostFor: (id: SandboxId) =>
+          new DriverHost(sandboxes, id, {
+            paths: sandboxes.pathsFor(id),
+            nodeBin: process.execPath,
+          }),
         turnCommandOverride: () => ({ command: process.execPath, args: [fakeAcp] }),
       };
 
       try {
-        const claim = claimJob(
+        const claim = await claimJob(
           tmpDb.fdb,
           {
             source: "dashboard",
@@ -57,30 +67,67 @@ describe("acceptance: all 4 harnesses E2E", () => {
           "operator:alice",
         );
         if (claim.kind !== "claimed") return;
-        const ctx = { runId: "r1", taskName: "advanceJob" as const, attempt: 1, signal: new AbortController().signal };
-        await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
-        const turn = tmpDb.fdb.sqlite.prepare("SELECT id FROM turns WHERE job_id = ?").get(claim.jobId) as { id: string };
-        const res = await handleRunTurn(deps, { ...ctx, taskName: "runTurn" }, { turnId: turn.id });
+
+        const baseCtx = {
+          runId: "r1",
+          attempt: 1,
+          signal: new AbortController().signal,
+        };
+
+        // Step 1: announce_claim, Step 2: dispatch_turn.
+        for (let i = 0; i < 3; i++) {
+          const ev = await handleEvaluateJobStep(
+            deps,
+            { ...baseCtx, taskName: "evaluateJobStep" },
+            { jobId: claim.jobId, nowMs: Date.now() },
+          );
+          if (ev.step.kind === "dispatch_turn") {
+            await handleExecuteJobStep(
+              deps,
+              { ...baseCtx, taskName: "executeJobStep" },
+              { jobId: claim.jobId, attempt: ev.attempt, step: ev.step },
+            );
+            break;
+          }
+          await handleExecuteJobStep(
+            deps,
+            { ...baseCtx, taskName: "executeJobStep" },
+            { jobId: claim.jobId, attempt: ev.attempt, step: ev.step },
+          );
+        }
+
+        const turn = await tmpDb.fdb.queryOne<{ id: string }>(
+          "SELECT id FROM turns WHERE job_id = $1",
+          [claim.jobId],
+        );
+        expect(turn).toBeDefined();
+        const res = await handleRunTurn(
+          deps,
+          { ...baseCtx, taskName: "runTurn" },
+          { turnId: turn!.id },
+        );
         expect(res.outcome).toBe("pr_requested");
 
-        const row = tmpDb.fdb.sqlite
-          .prepare("SELECT harness, session_id, input_tokens, output_tokens, cost_usd FROM turns WHERE id = ?")
-          .get(turn.id) as {
+        const row = await tmpDb.fdb.queryOne<{
           harness: string;
           session_id: string | null;
-          input_tokens: number;
-          output_tokens: number;
+          input_tokens: number | string;
+          output_tokens: number | string;
           cost_usd: string | null;
-        };
-        expect(row.harness).toBe(harness);
-        expect(row.session_id).toBeTruthy();
-        expect(row.input_tokens).toBe(120);
-        expect(row.output_tokens).toBe(80);
-        expect(Number(row.cost_usd)).toBeCloseTo(0.01);
+        }>(
+          "SELECT harness, session_id, input_tokens, output_tokens, cost_usd FROM turns WHERE id = $1",
+          [turn!.id],
+        );
+        expect(row).toBeDefined();
+        expect(row!.harness).toBe(harness);
+        expect(row!.session_id).toBeTruthy();
+        expect(Number(row!.input_tokens)).toBe(120);
+        expect(Number(row!.output_tokens)).toBe(80);
+        expect(Number(row!.cost_usd)).toBeCloseTo(0.01);
       } finally {
         sandboxes.cleanupAll();
         fs.rmSync(tmpDir, { recursive: true, force: true });
-        tmpDb.cleanup();
+        await tmpDb.cleanup();
       }
     });
   }

@@ -6,17 +6,20 @@ import { ChatRegistry } from "@factory/chat";
 import { SandboxId } from "@factory/core";
 import { appendTurnLines, listJobEvents } from "@factory/db";
 import { DriverHost } from "@factory/driver/host";
-import { SqliteTaskQueue } from "@factory/queue";
 import { claimJob, DashboardSourceAdapter, SourceRegistry } from "@factory/sources";
 import {
   createTempDatabase,
+  createTestHatchet,
   FakeGitHubAdapter,
   FakeTeamsAdapter,
   LocalSandboxProvider,
+  waitForCondition,
   writeFakeAcpAgent,
 } from "@factory/testing";
-import { handleAdvanceJob, handleOpenPr, handleRunChecks, handleRunTurn } from "../../apps/worker/src/tasks/pipeline.js";
 import { describe, expect, it } from "vitest";
+import { createWorkerRuntime } from "../../apps/worker/src/index.js";
+import type { WorkerDeps } from "../../apps/worker/src/services.js";
+import { handleOpenPr } from "../../apps/worker/src/tasks/pipeline.js";
 
 function initRepo(repoDir: string): void {
   execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
@@ -30,14 +33,19 @@ function initRepo(repoDir: string): void {
 
 describe("acceptance: crash suite", () => {
   it("reattaches mid-turn after worker abort with zero lost or duplicate events", async () => {
-    const tmpDb = createTempDatabase("acc-crash-");
+    const tmpDb = await createTempDatabase();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-crash-sb-"));
     const sandboxes = new LocalSandboxProvider(tmpDir);
     const fakeAcp = writeFakeAcpAgent(path.join(tmpDir, "agent"), "slow_stream");
     const sbId = SandboxId.parse("sb-crash-reattach");
 
     try {
-      await sandboxes.create({ id: sbId, name: "reattach", role: "job", source: { kind: "base-image", image: "local" } });
+      await sandboxes.create({
+        id: sbId,
+        name: "reattach",
+        role: "job",
+        source: { kind: "base-image", image: "local" },
+      });
       const paths = sandboxes.pathsFor(sbId);
       const host = new DriverHost(sandboxes, sbId, { paths, nodeBin: process.execPath });
       await host.install();
@@ -53,7 +61,7 @@ describe("acceptance: crash suite", () => {
       });
       await host.start("turn_crash_1");
 
-      // Simulate worker dying after capturing the first event.
+      // Simulate worker dying after capturing the first events.
       const abort = new AbortController();
       const firstBatch: string[] = [];
       try {
@@ -69,43 +77,46 @@ describe("acceptance: crash suite", () => {
       } catch {
         // Expected abort.
       }
-      appendTurnLines(tmpDb.fdb, "turn_crash_1", firstBatch);
+      await appendTurnLines(tmpDb.fdb, "turn_crash_1", firstBatch);
       const afterSeq = firstBatch.length;
 
       // Second worker reattaches from afterSeq and replays to completion.
       const secondBatch: string[] = [];
-      await host.follow("turn_crash_1", afterSeq, (line) => secondBatch.push(line), { maxDurationMs: 8000 });
-      appendTurnLines(tmpDb.fdb, "turn_crash_1", secondBatch);
+      await host.follow("turn_crash_1", afterSeq, (line) => secondBatch.push(line), {
+        maxDurationMs: 8000,
+      });
+      await appendTurnLines(tmpDb.fdb, "turn_crash_1", secondBatch);
       // Duplicate replay of firstBatch must be idempotently ignored.
-      appendTurnLines(tmpDb.fdb, "turn_crash_1", firstBatch);
+      await appendTurnLines(tmpDb.fdb, "turn_crash_1", firstBatch);
 
-      const rows = tmpDb.fdb.sqlite
-        .prepare("SELECT version, type FROM events WHERE stream = 'turn:turn_crash_1' ORDER BY version ASC")
-        .all() as Array<{ version: number; type: string }>;
+      const rows = await tmpDb.fdb.query<{ version: number | string; type: string }>(
+        "SELECT version, type FROM events WHERE stream = 'turn:turn_crash_1' ORDER BY version ASC",
+      );
       expect(rows.length).toBeGreaterThanOrEqual(4);
-      expect(rows.map((r) => r.version)).toEqual(rows.map((_, i) => i + 1));
+      expect(rows.map((r) => Number(r.version))).toEqual(rows.map((_, i) => i + 1));
       expect(rows.at(-1)?.type).toBe("turn.ended");
     } finally {
       sandboxes.cleanupAll();
       fs.rmSync(tmpDir, { recursive: true, force: true });
-      tmpDb.cleanup();
+      await tmpDb.cleanup();
     }
   });
 
-  it("produces zero duplicate PRs or merges across repeated advanceJob/openPr retries", async () => {
-    const tmpDb = createTempDatabase("acc-idem-");
+  it("produces zero duplicate PRs or merges across duplicate Hatchet jobLifecycle starts and openPr retries", async () => {
+    const tmpDb = await createTempDatabase();
+    const th = await createTestHatchet("acc-idem");
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-idem-sb-"));
     const sandboxes = new LocalSandboxProvider(tmpDir);
     const gitHost = new FakeGitHubAdapter();
     const teams = new FakeTeamsAdapter();
     const fakeAcp = writeFakeAcpAgent(path.join(tmpDir, "agent"), "pr");
-    const queue = new SqliteTaskQueue(tmpDb.fdb);
     const sources = new SourceRegistry().register(new DashboardSourceAdapter());
     const chat = new ChatRegistry().register(teams);
 
-    const deps = {
+    const deps: WorkerDeps = {
       fdb: tmpDb.fdb,
-      queue,
+      hatchet: th.hatchet,
+      workflows: th.workflows,
       sandboxes,
       gitHost,
       sources,
@@ -116,55 +127,102 @@ describe("acceptance: crash suite", () => {
       baseImageRef: "local",
       archiveAfterDays: 7,
       retentionDays: 90,
-      driverHostFor: (id: SandboxId) => new DriverHost(sandboxes, id, { paths: sandboxes.pathsFor(id), nodeBin: process.execPath }),
-      notifyWebEvents: () => {},
+      driverHostFor: (id: SandboxId) =>
+        new DriverHost(sandboxes, id, { paths: sandboxes.pathsFor(id), nodeBin: process.execPath }),
       turnCommandOverride: () => ({ command: process.execPath, args: [fakeAcp] }),
     };
 
+    const runtime = createWorkerRuntime(deps, {
+      enableCrons: false,
+      maxConcurrentJobs: 2,
+      workerPrefix: th.namespace,
+    });
+
     try {
-      const claim = claimJob(
+      const claim = await claimJob(
         tmpDb.fdb,
-        { source: "dashboard", externalId: "idem-1", jobKey: "IDEM-1", repo: "acme/demo", title: "Idempotent PR", description: "Test", url: null },
+        {
+          source: "dashboard",
+          externalId: "idem-1",
+          jobKey: "IDEM-1",
+          repo: "acme/demo",
+          title: "Idempotent PR",
+          description: "Test",
+          url: null,
+        },
         "operator:alice",
       );
       expect(claim.kind).toBe("claimed");
       if (claim.kind !== "claimed") return;
 
       const sbId = SandboxId.parse(`sb-${claim.jobId}-a1`);
-      await sandboxes.create({ id: sbId, name: "pre", role: "job", source: { kind: "base-image", image: "local" } });
+      await sandboxes.create({
+        id: sbId,
+        name: "pre",
+        role: "job",
+        source: { kind: "base-image", image: "local" },
+      });
       initRepo(sandboxes.pathsFor(sbId).repoDir);
 
-      const ctx = { runId: "r1", taskName: "advanceJob" as const, attempt: 1, signal: new AbortController().signal };
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
-      const turn = tmpDb.fdb.sqlite.prepare("SELECT id FROM turns WHERE job_id = ?").get(claim.jobId) as { id: string };
-      await handleRunTurn(deps, { ...ctx, taskName: "runTurn" }, { turnId: turn.id });
+      await runtime.start();
+      const firstStart = await th.workflows.startJobLifecycle(claim.jobId);
+      const secondStart = await th.workflows.startJobLifecycle(claim.jobId);
+      expect(firstStart.duplicate).toBe(false);
+      expect(secondStart.duplicate).toBe(true);
+      expect(secondStart.runId).toBe(firstStart.runId);
 
-      await handleOpenPr(deps, { ...ctx, taskName: "openPr" }, { jobId: claim.jobId, attempt: 1, turnId: turn.id });
-      await handleOpenPr(deps, { ...ctx, taskName: "openPr" }, { jobId: claim.jobId, attempt: 1, turnId: turn.id });
+      await waitForCondition(
+        async () => {
+          const row = await tmpDb.fdb.queryOne<{ stage: string }>(
+            "SELECT stage FROM jobs WHERE id = $1",
+            [claim.jobId],
+          );
+          return row?.stage === "merged";
+        },
+        { timeoutMs: 45_000, label: "idempotent job reaches merged" },
+      );
+
+      // Re-invoking openPr directly must not create a second PR.
+      const turn = await tmpDb.fdb.queryOne<{ id: string }>(
+        "SELECT id FROM turns WHERE job_id = $1 ORDER BY n ASC LIMIT 1",
+        [claim.jobId],
+      );
+      expect(turn).toBeDefined();
+      await sandboxes.create({
+        id: sbId,
+        name: "retry-open-pr",
+        role: "job",
+        source: { kind: "base-image", image: "local" },
+      });
+      initRepo(sandboxes.pathsFor(sbId).repoDir);
+      const host = deps.driverHostFor(sbId);
+      await host.install();
+      await handleOpenPr(
+        deps,
+        { runId: "r-retry", taskName: "openPr", attempt: 2, signal: new AbortController().signal },
+        { jobId: claim.jobId, attempt: 1, turnId: turn!.id },
+      );
+
       expect(gitHost.prs.size).toBe(1);
-
-      const prRow = tmpDb.fdb.sqlite.prepare("SELECT pr_head_sha FROM jobs WHERE id = ?").get(claim.jobId) as { pr_head_sha: string };
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
-      await handleRunChecks(deps, { ...ctx, taskName: "runChecks" }, { jobId: claim.jobId, attempt: 1, sha: prRow.pr_head_sha });
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
       expect(gitHost.merges).toHaveLength(1);
     } finally {
+      await runtime.stop();
       sandboxes.cleanupAll();
       fs.rmSync(tmpDir, { recursive: true, force: true });
-      tmpDb.cleanup();
+      await tmpDb.cleanup();
     }
   });
 
   it("handles agent crash (exit 137) cleanly without hanging", async () => {
-    const tmpDb = createTempDatabase("acc-exit-");
+    const tmpDb = await createTempDatabase();
+    const th = await createTestHatchet("acc-exit");
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-exit-sb-"));
     const sandboxes = new LocalSandboxProvider(tmpDir);
     const fakeAcp = writeFakeAcpAgent(path.join(tmpDir, "agent"), "crash");
-    const deps = {
+    const deps: WorkerDeps = {
       fdb: tmpDb.fdb,
-      queue: new SqliteTaskQueue(tmpDb.fdb),
+      hatchet: th.hatchet,
+      workflows: th.workflows,
       sandboxes,
       gitHost: new FakeGitHubAdapter(),
       sources: new SourceRegistry().register(new DashboardSourceAdapter()),
@@ -175,31 +233,54 @@ describe("acceptance: crash suite", () => {
       baseImageRef: "local",
       archiveAfterDays: 7,
       retentionDays: 90,
-      driverHostFor: (id: SandboxId) => new DriverHost(sandboxes, id, { paths: sandboxes.pathsFor(id), nodeBin: process.execPath }),
-      notifyWebEvents: () => {},
+      driverHostFor: (id: SandboxId) =>
+        new DriverHost(sandboxes, id, { paths: sandboxes.pathsFor(id), nodeBin: process.execPath }),
       turnCommandOverride: () => ({ command: process.execPath, args: [fakeAcp] }),
     };
 
+    const runtime = createWorkerRuntime(deps, {
+      enableCrons: false,
+      maxConcurrentJobs: 2,
+      workerPrefix: th.namespace,
+    });
+
     try {
-      const claim = claimJob(
+      const claim = await claimJob(
         tmpDb.fdb,
-        { source: "dashboard", externalId: "crash-1", jobKey: "CRSH-1", repo: "acme/demo", title: "Crash test", description: "Should fail cleanly", url: null },
+        {
+          source: "dashboard",
+          externalId: "crash-1",
+          jobKey: "CRSH-1",
+          repo: "acme/demo",
+          title: "Crash test",
+          description: "Should fail cleanly",
+          url: null,
+        },
         "operator:alice",
       );
       if (claim.kind !== "claimed") return;
-      const ctx = { runId: "r1", taskName: "advanceJob" as const, attempt: 1, signal: new AbortController().signal };
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
-      const turn = tmpDb.fdb.sqlite.prepare("SELECT id FROM turns WHERE job_id = ?").get(claim.jobId) as { id: string };
-      const res = await handleRunTurn(deps, { ...ctx, taskName: "runTurn" }, { turnId: turn.id });
-      expect(res.outcome).toBe("failed");
 
-      const job = tmpDb.fdb.sqlite.prepare("SELECT stage FROM jobs WHERE id = ?").get(claim.jobId) as { stage: string };
-      expect(job.stage).toBe("failed");
-      expect(listJobEvents(tmpDb.fdb, claim.jobId).some((e) => e.type === "turn.finished")).toBe(true);
+      await runtime.start();
+      await th.workflows.startJobLifecycle(claim.jobId);
+
+      await waitForCondition(
+        async () => {
+          const row = await tmpDb.fdb.queryOne<{ stage: string }>(
+            "SELECT stage FROM jobs WHERE id = $1",
+            [claim.jobId],
+          );
+          return row?.stage === "failed";
+        },
+        { timeoutMs: 30_000, label: "crashed job reaches failed" },
+      );
+
+      const events = await listJobEvents(tmpDb.fdb, claim.jobId);
+      expect(events.some((e) => e.type === "turn.finished")).toBe(true);
     } finally {
+      await runtime.stop();
       sandboxes.cleanupAll();
       fs.rmSync(tmpDir, { recursive: true, force: true });
-      tmpDb.cleanup();
+      await tmpDb.cleanup();
     }
   });
 });

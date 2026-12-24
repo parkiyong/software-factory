@@ -3,29 +3,34 @@ import os from "node:os";
 import path from "node:path";
 import { ChatRegistry } from "@factory/chat";
 import { decideMerge, inboxOf, SandboxId } from "@factory/core";
-import { appendEvent, listBoard, openDatabase, rebuildProjections } from "@factory/db";
+import { appendEvent, listBoard, openPgliteDatabase, rebuildProjections, runMigrations } from "@factory/db";
 import { DriverHost } from "@factory/driver/host";
-import { SqliteTaskQueue } from "@factory/queue";
 import { claimJob, DashboardSourceAdapter, SourceRegistry } from "@factory/sources";
 import {
   createTempDatabase,
+  createTestHatchet,
   FakeGitHubAdapter,
   FakeTeamsAdapter,
   LocalSandboxProvider,
+  waitForCondition,
   writeFakeAcpAgent,
 } from "@factory/testing";
-import { handleAdvanceJob, handleRunTurn } from "../../apps/worker/src/tasks/pipeline.js";
 import { describe, expect, it } from "vitest";
+import { createWorkerRuntime } from "../../apps/worker/src/index.js";
+import type { WorkerDeps } from "../../apps/worker/src/services.js";
+import { handleEvaluateJobStep, handleExecuteJobStep } from "../../apps/worker/src/tasks/pipeline.js";
 
 describe("acceptance: lifecycle drills", () => {
-  it("suspends sandbox on question, resumes on answer, and preserves takeover command gate", async () => {
-    const tmpDb = createTempDatabase("acc-life-");
+  it("suspends sandbox on question, wakes Hatchet durable workflow on answer signal, and preserves takeover command gate", async () => {
+    const tmpDb = await createTempDatabase();
+    const th = await createTestHatchet("acc-life");
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-life-sb-"));
     const sandboxes = new LocalSandboxProvider(tmpDir);
     const fakeQ = writeFakeAcpAgent(path.join(tmpDir, "agent"), "question");
-    const deps = {
+    const deps: WorkerDeps = {
       fdb: tmpDb.fdb,
-      queue: new SqliteTaskQueue(tmpDb.fdb),
+      hatchet: th.hatchet,
+      workflows: th.workflows,
       sandboxes,
       gitHost: new FakeGitHubAdapter(),
       sources: new SourceRegistry().register(new DashboardSourceAdapter()),
@@ -36,55 +41,81 @@ describe("acceptance: lifecycle drills", () => {
       baseImageRef: "local",
       archiveAfterDays: 7,
       retentionDays: 90,
-      driverHostFor: (id: SandboxId) => new DriverHost(sandboxes, id, { paths: sandboxes.pathsFor(id), nodeBin: process.execPath }),
-      notifyWebEvents: () => {},
+      driverHostFor: (id: SandboxId) =>
+        new DriverHost(sandboxes, id, { paths: sandboxes.pathsFor(id), nodeBin: process.execPath }),
       turnCommandOverride: () => ({ command: process.execPath, args: [fakeQ] }),
     };
 
+    const runtime = createWorkerRuntime(deps, {
+      enableCrons: false,
+      maxConcurrentJobs: 2,
+      workerPrefix: th.namespace,
+    });
+
     try {
-      const claim = claimJob(
+      const claim = await claimJob(
         tmpDb.fdb,
-        { source: "dashboard", externalId: "q-1", jobKey: "Q-1", repo: "acme/demo", title: "Need clarification", description: "Ask first", url: null },
+        {
+          source: "dashboard",
+          externalId: "q-1",
+          jobKey: "Q-1",
+          repo: "acme/demo",
+          title: "Need clarification",
+          description: "Ask first",
+          url: null,
+        },
         "operator:alice",
       );
       if (claim.kind !== "claimed") return;
-      const ctx = { runId: "r1", taskName: "advanceJob" as const, attempt: 1, signal: new AbortController().signal };
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
-      const turn = tmpDb.fdb.sqlite.prepare("SELECT id FROM turns WHERE job_id = ?").get(claim.jobId) as { id: string };
-      const res = await handleRunTurn(deps, { ...ctx, taskName: "runTurn" }, { turnId: turn.id });
-      expect(res.outcome).toBe("waiting");
 
-      // Advance suspends sandbox while waiting for human.
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
+      await runtime.start();
+      await th.workflows.startJobLifecycle(claim.jobId);
+
+      // Wait until agent asks question and durable workflow suspends the sandbox.
       const sbId = SandboxId.parse(`sb-${claim.jobId}-a1`);
-      expect((await sandboxes.get(sbId))?.status).toBe("suspended");
+      await waitForCondition(
+        async () => {
+          const sb = await sandboxes.get(sbId);
+          return sb?.status === "suspended";
+        },
+        { timeoutMs: 30_000, label: "sandbox suspended while waiting for answer" },
+      );
 
       // Inbox surfaces the question.
-      expect(inboxOf(listBoard(tmpDb.fdb), Date.now()).some((i) => i.kind === "question")).toBe(true);
+      expect(inboxOf(await listBoard(tmpDb.fdb), Date.now()).some((i) => i.kind === "question")).toBe(
+        true,
+      );
 
-      // Operator answers -> answer turn dispatched.
-      appendEvent(tmpDb.fdb, {
+      // Operator answers and sends Hatchet signal -> durable workflow wakes and dispatches answer turn.
+      await appendEvent(tmpDb.fdb, {
         stream: `job:${claim.jobId}`,
         idempotencyKey: `ans:${claim.jobId}:1`,
         type: "answer.submitted",
         actor: "operator:alice",
         payload: { text: "Use JSON", via: "dashboard" },
       });
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
-      const answerTurn = tmpDb.fdb.sqlite
-        .prepare("SELECT id FROM turns WHERE job_id = ? AND kind = 'answer'")
-        .get(claim.jobId);
-      expect(answerTurn).toBeDefined();
+      await th.workflows.signalJob(claim.jobId, "answer");
+
+      await waitForCondition(
+        async () => {
+          const answerTurn = await tmpDb.fdb.queryOne(
+            "SELECT id FROM turns WHERE job_id = $1 AND kind = 'answer'",
+            [claim.jobId],
+          );
+          return answerTurn !== undefined;
+        },
+        { timeoutMs: 30_000, label: "answer turn dispatched via Hatchet signal" },
+      );
 
       // Takeover + unpushed command blocks merge.
-      appendEvent(tmpDb.fdb, {
+      await appendEvent(tmpDb.fdb, {
         stream: `job:${claim.jobId}`,
         idempotencyKey: `take:${claim.jobId}:1`,
         type: "job.taken_over",
         actor: "operator:alice",
         payload: { forced: false },
       });
-      appendEvent(tmpDb.fdb, {
+      await appendEvent(tmpDb.fdb, {
         stream: `command:${claim.jobId}#1:cmd_1`,
         idempotencyKey: `cmd:1`,
         type: "command.requested",
@@ -94,23 +125,37 @@ describe("acceptance: lifecycle drills", () => {
       const gate = decideMerge(
         "merge_when_confident",
         { confident: true, riskLevel: "low", summary: "ok", testsRan: [] },
-        { prOpen: true, headShaMatches: true, githubChecksGreen: true, recipeChecksPassed: true, mergeableClean: true, requiredReviewMet: true, takenOver: false, unpushedCommands: 1 },
+        {
+          prOpen: true,
+          headShaMatches: true,
+          githubChecksGreen: true,
+          recipeChecksPassed: true,
+          mergeableClean: true,
+          requiredReviewMet: true,
+          takenOver: false,
+          unpushedCommands: 1,
+        },
       );
       expect(gate.kind).toBe("wait_human");
     } finally {
+      await runtime.stop();
       sandboxes.cleanupAll();
       fs.rmSync(tmpDir, { recursive: true, force: true });
-      tmpDb.cleanup();
+      await tmpDb.cleanup();
     }
   });
 
   it("auto-reverts failed post-merge CI and escalates failed revert to Inbox", async () => {
-    const tmpDb = createTempDatabase("acc-rev-");
+    const tmpDb = await createTempDatabase();
+    const th = await createTestHatchet("acc-rev");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-rev-sb-"));
+    const sandboxes = new LocalSandboxProvider(tmpDir);
     const gitHost = new FakeGitHubAdapter();
-    const deps = {
+    const deps: WorkerDeps = {
       fdb: tmpDb.fdb,
-      queue: new SqliteTaskQueue(tmpDb.fdb),
-      sandboxes: new LocalSandboxProvider(fs.mkdtempSync(path.join(os.tmpdir(), "acc-rev-sb-"))),
+      hatchet: th.hatchet,
+      workflows: th.workflows,
+      sandboxes,
       gitHost,
       sources: new SourceRegistry().register(new DashboardSourceAdapter()),
       chat: new ChatRegistry().register(new FakeTeamsAdapter()),
@@ -123,66 +168,159 @@ describe("acceptance: lifecycle drills", () => {
       driverHostFor: () => {
         throw new Error("unused");
       },
-      notifyWebEvents: () => {},
     };
 
     try {
-      const claim = claimJob(
+      const claim = await claimJob(
         tmpDb.fdb,
-        { source: "dashboard", externalId: "rev-1", jobKey: "REV-1", repo: "acme/demo", title: "Merged break", description: "Break main", url: null },
+        {
+          source: "dashboard",
+          externalId: "rev-1",
+          jobKey: "REV-1",
+          repo: "acme/demo",
+          title: "Merged break",
+          description: "Break main",
+          url: null,
+        },
         "operator:alice",
       );
       if (claim.kind !== "claimed") return;
-      appendEvent(tmpDb.fdb, { stream: `job:${claim.jobId}`, idempotencyKey: `claim-announced:${claim.jobId}`, type: "delivery.recorded", actor: "factory", payload: { source: "dashboard", deliveryId: "c", event: "claimed", accepted: true } });
-      appendEvent(tmpDb.fdb, { stream: `attempt:${claim.jobId}#1`, idempotencyKey: `pr-open:${claim.jobId}:99`, type: "pr.opened", actor: "factory", payload: { jobId: claim.jobId, attempt: 1, turnId: "t1", number: 99, url: "https://github.com/acme/demo/pull/99", headSha: "head-99", branch: "factory/rev-1" } });
-      appendEvent(tmpDb.fdb, { stream: `job:${claim.jobId}`, idempotencyKey: `st-pr:${claim.jobId}`, type: "job.stage_changed", actor: "factory", payload: { from: "queued", to: "implementing", cause: "agent_report" } });
-      appendEvent(tmpDb.fdb, { stream: `job:${claim.jobId}`, idempotencyKey: `st-pr2:${claim.jobId}`, type: "job.stage_changed", actor: "factory", payload: { from: "implementing", to: "pr", cause: "pr_opened" } });
-      appendEvent(tmpDb.fdb, { stream: `job:${claim.jobId}`, idempotencyKey: `merge:${claim.jobId}:99`, type: "merge.recorded", actor: "factory", payload: { attempt: 1, prNumber: 99, sha: "bad-sha", headSha: "head-99", mainBeforeSha: "good-sha", via: "factory" } });
-      appendEvent(tmpDb.fdb, { stream: `job:${claim.jobId}`, idempotencyKey: `st-m:${claim.jobId}`, type: "job.stage_changed", actor: "factory", payload: { from: "pr", to: "merged", cause: "merged" } });
+      await appendEvent(tmpDb.fdb, {
+        stream: `job:${claim.jobId}`,
+        idempotencyKey: `claim-announced:${claim.jobId}`,
+        type: "delivery.recorded",
+        actor: "factory",
+        payload: { source: "dashboard", deliveryId: "c", event: "claimed", accepted: true },
+      });
+      await appendEvent(tmpDb.fdb, {
+        stream: `attempt:${claim.jobId}#1`,
+        idempotencyKey: `pr-open:${claim.jobId}:99`,
+        type: "pr.opened",
+        actor: "factory",
+        payload: {
+          jobId: claim.jobId,
+          attempt: 1,
+          turnId: "t1",
+          number: 99,
+          url: "https://github.com/acme/demo/pull/99",
+          headSha: "head-99",
+          branch: "factory/rev-1",
+        },
+      });
+      await appendEvent(tmpDb.fdb, {
+        stream: `job:${claim.jobId}`,
+        idempotencyKey: `st-pr:${claim.jobId}`,
+        type: "job.stage_changed",
+        actor: "factory",
+        payload: { from: "queued", to: "implementing", cause: "agent_report" },
+      });
+      await appendEvent(tmpDb.fdb, {
+        stream: `job:${claim.jobId}`,
+        idempotencyKey: `st-pr2:${claim.jobId}`,
+        type: "job.stage_changed",
+        actor: "factory",
+        payload: { from: "implementing", to: "pr", cause: "pr_opened" },
+      });
+      await appendEvent(tmpDb.fdb, {
+        stream: `job:${claim.jobId}`,
+        idempotencyKey: `merge:${claim.jobId}:99`,
+        type: "merge.recorded",
+        actor: "factory",
+        payload: {
+          attempt: 1,
+          prNumber: 99,
+          sha: "bad-sha",
+          headSha: "head-99",
+          mainBeforeSha: "good-sha",
+          via: "factory",
+        },
+      });
+      await appendEvent(tmpDb.fdb, {
+        stream: `job:${claim.jobId}`,
+        idempotencyKey: `st-m:${claim.jobId}`,
+        type: "job.stage_changed",
+        actor: "factory",
+        payload: { from: "pr", to: "merged", cause: "merged" },
+      });
 
-      gitHost.checks.set("acme/demo:bad-sha", { state: "failed", passed: 0, failed: 1, total: 1, failedLogTail: "boom" });
+      gitHost.checks.set("acme/demo:bad-sha", {
+        state: "failed",
+        passed: 0,
+        failed: 1,
+        total: 1,
+        failedLogTail: "boom",
+      });
       gitHost.failNextRevert = true;
 
-      const ctx = { runId: "r1", taskName: "advanceJob" as const, attempt: 1, signal: new AbortController().signal };
-      await handleAdvanceJob(deps, ctx, { jobId: claim.jobId });
+      const ctx = {
+        runId: "r1",
+        taskName: "evaluateJobStep" as const,
+        attempt: 1,
+        signal: new AbortController().signal,
+      };
+      const evalRes = await handleEvaluateJobStep(deps, ctx, {
+        jobId: claim.jobId,
+        nowMs: Date.now(),
+      });
+      expect(evalRes.step.kind).toBe("watch_main");
+      await handleExecuteJobStep(
+        deps,
+        { ...ctx, taskName: "executeJobStep" },
+        { jobId: claim.jobId, attempt: evalRes.attempt, step: evalRes.step },
+      );
 
-      const inbox = inboxOf(listBoard(tmpDb.fdb), Date.now());
+      const inbox = inboxOf(await listBoard(tmpDb.fdb), Date.now());
       expect(inbox.some((i) => i.kind === "revert_failed")).toBe(true);
     } finally {
-      (deps.sandboxes as LocalSandboxProvider).cleanupAll();
-      tmpDb.cleanup();
+      sandboxes.cleanupAll();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      await tmpDb.cleanup();
     }
   });
 
-  it("supports online WAL hot backup and zero-drift projection rebuild", async () => {
-    const tmpDb = createTempDatabase("acc-bak-");
-    const bakPath = path.join(tmpDb.dir, "hot-backup.db");
+  it("supports persistent PostgreSQL restart and zero-drift projection rebuild", async () => {
+    const pgDir = fs.mkdtempSync(path.join(os.tmpdir(), "acc-pg-persist-"));
     try {
-      const claim = claimJob(
-        tmpDb.fdb,
-        { source: "dashboard", externalId: "bak-1", jobKey: "BAK-1", repo: "acme/demo", title: "Backup check", description: "Verify WAL", url: null },
-        "operator:alice",
-      );
-      expect(claim.kind).toBe("claimed");
-
-      const before = listBoard(tmpDb.fdb);
-      await tmpDb.fdb.backupTo(bakPath);
-
-      const restored = openDatabase(bakPath);
+      const fdb1 = await openPgliteDatabase(pgDir);
+      let beforeCount = 0;
+      let firstKey: string | undefined;
       try {
-        const integrity = restored.sqlite.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
-        expect(integrity.integrity_check).toBe("ok");
-        expect(listBoard(restored)).toHaveLength(before.length);
+        await runMigrations(fdb1);
+        const claim = await claimJob(
+          fdb1,
+          {
+            source: "dashboard",
+            externalId: "bak-1",
+            jobKey: "BAK-1",
+            repo: "acme/demo",
+            title: "Backup check",
+            description: "Verify Postgres persistence",
+            url: null,
+          },
+          "operator:alice",
+        );
+        expect(claim.kind).toBe("claimed");
+
+        const before = await listBoard(fdb1);
+        beforeCount = before.length;
+        firstKey = before[0]?.key;
       } finally {
-        restored.close();
+        await fdb1.close();
       }
 
-      const rebuilt = rebuildProjections(tmpDb.fdb);
-      expect(rebuilt.replayed).toBeGreaterThanOrEqual(1);
-      expect(listBoard(tmpDb.fdb)).toHaveLength(before.length);
-      expect(listBoard(tmpDb.fdb)[0]?.key).toBe(before[0]?.key);
+      const restored = await openPgliteDatabase(pgDir);
+      try {
+        expect(await listBoard(restored)).toHaveLength(beforeCount);
+        const rebuilt = await rebuildProjections(restored);
+        expect(rebuilt.replayed).toBeGreaterThanOrEqual(1);
+        const after = await listBoard(restored);
+        expect(after).toHaveLength(beforeCount);
+        expect(after[0]?.key).toBe(firstKey);
+      } finally {
+        await restored.close();
+      }
     } finally {
-      tmpDb.cleanup();
+      fs.rmSync(pgDir, { recursive: true, force: true });
     }
   });
 });

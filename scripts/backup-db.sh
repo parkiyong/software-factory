@@ -3,31 +3,26 @@ set -euo pipefail
 
 BACKUP_DIR="${1:-./backups}"
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-TARGET_FILE="factory-${TIMESTAMP}.db"
+PG_CONTAINER="${FACTORY_POSTGRES_CONTAINER:-factory-postgres}"
+PG_USER="${POSTGRES_USER:-factory}"
 
 mkdir -p "$BACKUP_DIR"
 
-if [ -n "${DATABASE_PATH:-}" ] && [ -f "${DATABASE_PATH}" ]; then
-  SOURCE_DB="$DATABASE_PATH"
-  DEST_DB="${BACKUP_DIR}/${TARGET_FILE}"
-  node --input-type=module -e "
-    import { DatabaseSync, backup } from 'node:sqlite';
-    const src = new DatabaseSync(process.argv[1], { readOnly: true });
-    await backup(src, process.argv[2]);
-    src.close();
-  " "$SOURCE_DB" "$DEST_DB"
-  echo "Backup written to ${DEST_DB}"
+FACTORY_OUT="${BACKUP_DIR}/factory-${TIMESTAMP}.dump"
+HATCHET_OUT="${BACKUP_DIR}/hatchet-${TIMESTAMP}.dump"
+
+if [ -n "${DATABASE_URL:-}" ] && command -v pg_dump >/dev/null 2>&1; then
+  pg_dump -Fc --no-owner --no-acl "$DATABASE_URL" > "$FACTORY_OUT"
+  echo "Factory PostgreSQL backup written to ${FACTORY_OUT}"
+  if [ -n "${HATCHET_DATABASE_URL:-}" ]; then
+    pg_dump -Fc --no-owner --no-acl "$HATCHET_DATABASE_URL" > "$HATCHET_OUT"
+    echo "Hatchet PostgreSQL backup written to ${HATCHET_OUT}"
+  fi
   exit 0
 fi
 
-CONTAINER="${FACTORY_BACKUP_CONTAINER:-factory-worker}"
-TMP_REMOTE="/tmp/${TARGET_FILE}"
-docker exec "$CONTAINER" node --input-type=module -e "
-  import { DatabaseSync, backup } from 'node:sqlite';
-  const src = new DatabaseSync(process.env.DATABASE_PATH ?? '/data/factory.db', { readOnly: true });
-  await backup(src, process.argv[1]);
-  src.close();
-" "$TMP_REMOTE"
-docker cp "${CONTAINER}:${TMP_REMOTE}" "${BACKUP_DIR}/${TARGET_FILE}"
-docker exec "$CONTAINER" rm -f "$TMP_REMOTE"
-echo "Backup written to ${BACKUP_DIR}/${TARGET_FILE}"
+docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -Fc --no-owner --no-acl factory > "$FACTORY_OUT"
+docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -Fc --no-owner --no-acl hatchet > "$HATCHET_OUT"
+echo "Backups written to:"
+echo "  - ${FACTORY_OUT}"
+echo "  - ${HATCHET_OUT}"
