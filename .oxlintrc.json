@@ -1,0 +1,194 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript"],
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/.next/**",
+    "**/out/**",
+    "**/coverage/**",
+    "**/*.d.ts",
+    "apps/web/next-env.d.ts"
+  ],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_"
+      }
+    ],
+    "typescript/consistent-type-imports": [
+      "error",
+      {
+        "prefer": "type-imports",
+        "fixStyle": "inline-type-imports"
+      }
+    ],
+    "typescript/no-floating-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/no-base-to-string": "off",
+    "typescript/no-explicit-any": "off"
+  },
+  "overrides": [
+    {
+      "files": ["packages/core/src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["node:*"],
+                "message": "packages/core must remain pure (no node:* imports)."
+              },
+              {
+                "group": ["@factory/*"],
+                "message": "packages/core must not import other @factory packages."
+              },
+              {
+                "group": [
+                  "fs",
+                  "path",
+                  "http",
+                  "https",
+                  "crypto",
+                  "child_process",
+                  "os",
+                  "net",
+                  "sqlite",
+                  "pg",
+                  "@electric-sql/pglite",
+                  "@hatchet-dev/*",
+                  "drizzle-orm*"
+                ],
+                "message": "packages/core must remain pure with zero I/O."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/events/src/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["node:*"],
+                "message": "packages/events must remain pure (no node:* imports)."
+              },
+              {
+                "group": [
+                  "pg",
+                  "@electric-sql/pglite",
+                  "@hatchet-dev/*",
+                  "@factory/db",
+                  "@factory/db/*",
+                  "@factory/queue",
+                  "@factory/queue/*",
+                  "@factory/workflows",
+                  "@factory/workflows/*",
+                  "@factory/sandbox",
+                  "@factory/sandbox/*",
+                  "@factory/driver",
+                  "@factory/driver/*",
+                  "@factory/git-host",
+                  "@factory/git-host/*",
+                  "@factory/sources",
+                  "@factory/sources/*",
+                  "@factory/chat",
+                  "@factory/chat/*",
+                  "@factory/identity",
+                  "@factory/identity/*",
+                  "@factory/worker",
+                  "@factory/worker/*",
+                  "@factory/web",
+                  "@factory/web/*",
+                  "@factory/testing",
+                  "@factory/testing/*"
+                ],
+                "message": "packages/events may only depend on zod and @factory/core."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/driver/src/bin/**/*.ts", "packages/driver/src/report-mcp/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "pg",
+                  "@electric-sql/pglite",
+                  "@hatchet-dev/*",
+                  "@factory/db",
+                  "@factory/db/*",
+                  "@factory/queue",
+                  "@factory/queue/*",
+                  "@factory/workflows",
+                  "@factory/workflows/*",
+                  "@factory/sandbox",
+                  "@factory/sandbox/*",
+                  "@factory/git-host",
+                  "@factory/git-host/*",
+                  "@factory/sources",
+                  "@factory/sources/*",
+                  "@factory/chat",
+                  "@factory/chat/*",
+                  "@factory/identity",
+                  "@factory/identity/*",
+                  "@factory/worker",
+                  "@factory/worker/*",
+                  "@factory/web",
+                  "@factory/web/*"
+                ],
+                "message": "In-sandbox driver code must not import host credentials, database, or external adapters."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@factory/sandbox/docker",
+                  "@factory/sandbox/docker/*",
+                  "@factory/sandbox",
+                  "@factory/sandbox/*",
+                  "@factory/worker",
+                  "@factory/worker/*"
+                ],
+                "message": "apps/web must not import Docker sandbox providers or worker executors; use internal Lens RPC and @factory/workflows."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["**/*.mjs", "**/*.cjs", "**/*.js"],
+      "rules": {
+        "typescript/no-require-imports": "off"
+      }
+    }
+  ]
+}

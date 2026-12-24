@@ -6,6 +6,7 @@
       "dom.iterable",
       "ES2024"
     ],
+    "types": ["node"],
     "allowJs": false,
     "skipLibCheck": true,
     "strict": true,

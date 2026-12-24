@@ -31,7 +31,7 @@ export function fingerprintSecret(label: string, value: string): SecretFingerpri
   const buf = Buffer.from(value, "utf8");
   return {
     label,
-    prefix: [...value].slice(0, 6).join(""),
+    prefix: Array.from(value).slice(0, 6).join(""),
     byteLength: buf.byteLength,
     sha256: crypto.createHash("sha256").update(buf).digest("hex"),
   };
