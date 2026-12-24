@@ -17,7 +17,7 @@
     "@factory/events": "0.1.0",
     "@factory/git-host": "0.1.0",
     "@factory/identity": "0.1.0",
-    "@factory/queue": "0.1.0",
+    "@factory/workflows": "0.1.0",
     "@factory/sources": "0.1.0",
     "@tailwindcss/postcss": "4.3.5",
     "class-variance-authority": "0.7.1",

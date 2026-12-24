@@ -4,17 +4,21 @@ import { getServices } from "@/services";
 
 export const dynamic = "force-dynamic";
 
-export default function HomePage() {
-  const s = getServices();
-  const repos = listRepos(s.fdb)
+export default async function HomePage() {
+  const s = await getServices();
+  const [allRepos, connections, settings] = await Promise.all([
+    listRepos(s.fdb),
+    listConnections(s.fdb),
+    loadSettings(s.fdb),
+  ]);
+  const repos = allRepos
     .filter((r) => r.enabled)
     .map((r) => ({
       fullName: r.fullName,
       defaultHarness: r.defaultHarness,
       defaultModel: r.defaultModel,
     }));
-  const connected = listConnections(s.fdb).map((c) => c.harness);
-  const settings = loadSettings(s.fdb);
+  const connected = connections.map((c) => c.harness);
 
   return (
     <HomeClient

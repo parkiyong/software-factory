@@ -4,26 +4,36 @@ import { getServices } from "@/services";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request): Promise<Response> {
-  const s = getServices();
+  const s = await getServices();
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
     start(controller) {
       let closed = false;
+      let chain = Promise.resolve();
       const sendSnapshot = (seq?: number) => {
         if (closed) return;
-        try {
-          const cards = listBoard(s.fdb, Date.now());
-          const settings = loadSettings(s.fdb);
-          const payload = {
-            seq: seq ?? latestEventSeq(s.fdb),
-            cards,
-            computeUsdPerHour: settings.computeUsdPerHour,
-          };
-          controller.enqueue(encoder.encode(`event: board\ndata: ${JSON.stringify(payload)}\n\n`));
-        } catch {
-          // ignore transient serialization errors
-        }
+        chain = chain.then(async () => {
+          if (closed) return;
+          try {
+            const [cards, settings, curSeq] = await Promise.all([
+              listBoard(s.fdb, Date.now()),
+              loadSettings(s.fdb),
+              seq !== undefined ? Promise.resolve(seq) : latestEventSeq(s.fdb),
+            ]);
+            if (closed) return;
+            const payload = {
+              seq: curSeq,
+              cards,
+              computeUsdPerHour: settings.computeUsdPerHour,
+            };
+            controller.enqueue(
+              encoder.encode(`event: board\ndata: ${JSON.stringify(payload)}\n\n`),
+            );
+          } catch {
+            // ignore transient serialization errors
+          }
+        });
       };
 
       sendSnapshot();

@@ -8,7 +8,7 @@ export async function resolveOperator(): Promise<{
   operator: Operator & { handle: string };
   proxyManaged: boolean;
 }> {
-  const s = getServices();
+  const s = await getServices();
   const provider = new OpenInternalProvider(s.trustProxyHeaders);
   const hdrs = await headers();
   const jar = await cookies();

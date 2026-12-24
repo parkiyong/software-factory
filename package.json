@@ -3,19 +3,19 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=26.0.0"
+    "node": ">=22.0.0"
   },
   "workspaces": [
     "apps/*",
     "packages/*"
   ],
   "scripts": {
-    "lint": "eslint .",
-    "typecheck": "tsc -p tsconfig.json --noEmit && npm --workspace=@factory/web run typecheck",
+    "lint": "oxlint --type-aware .",
+    "typecheck": "tsc -b && npm --workspace=@factory/web run typecheck",
     "test": "vitest run",
     "build": "npm run build:driver && npm run build:packages && npm run build:worker && npm run build:web",
     "build:driver": "npm --workspace=@factory/driver run build",
-    "build:packages": "tsc -b packages/core packages/events packages/db packages/queue packages/sandbox packages/driver packages/git-host packages/sources packages/chat packages/identity packages/testing",
+    "build:packages": "tsc -b packages/core packages/events packages/db packages/workflows packages/sandbox packages/driver packages/git-host packages/sources packages/chat packages/identity packages/testing",
     "build:worker": "npm --workspace=@factory/worker run build",
     "build:web": "npm --workspace=@factory/web run build",
     "db:migrate": "node packages/db/dist/cli/migrate.js",
@@ -23,16 +23,15 @@
     "db:reseal": "node packages/db/dist/cli/reseal.js"
   },
   "devDependencies": {
-    "@eslint/js": "9.39.5",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/node": "26.6.12",
     "@vitejs/plugin-react": "6.4.0",
     "esbuild": "0.28.2",
-    "eslint": "9.39.5",
     "happy-dom": "21.0.4",
-    "typescript": "5.9.3",
-    "typescript-eslint": "8.77.0",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "typescript": "7.1.2",
     "vitest": "5.1.2"
   }
 }

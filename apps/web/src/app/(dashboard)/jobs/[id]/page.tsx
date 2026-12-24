@@ -13,11 +13,11 @@ export default async function JobDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const detail = loadJobDetail(id);
+  const detail = await loadJobDetail(id);
   if (!detail) notFound();
 
-  const settings = loadSettings(getServices().fdb);
-  const { operator } = await resolveOperator();
+  const s = await getServices();
+  const [settings, { operator }] = await Promise.all([loadSettings(s.fdb), resolveOperator()]);
 
   return (
     <Page crumb={detail.key} parent={{ label: "Jobs", href: "/jobs" }} width="6xl">

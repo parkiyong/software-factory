@@ -171,7 +171,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       all: "true",
       filters: JSON.stringify({ label: labelFilters }),
     });
-    const rows = await this.client.json<DockerContainerListItem[]>("GET", `/containers/json?${query}`);
+    const rows = await this.client.json<DockerContainerListItem[]>("GET", `/containers/json?${query.toString()}`);
     const mapped = rows.map((row): SandboxInfo => ({
       id: SandboxId.parse(row.Labels[LABEL_ID] ?? row.Id),
       name: row.Labels["factory.name"] ?? (row.Names[0] ?? row.Id).replace(/^\//, ""),
@@ -284,7 +284,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       tag,
       pause: "true",
     });
-    await this.client.json<{ Id: string }>("POST", `/commit?${query}`, undefined, {
+    await this.client.json<{ Id: string }>("POST", `/commit?${query.toString()}`, undefined, {
       timeoutMs: 10 * 60_000,
     });
     return {

@@ -4,20 +4,27 @@ import { getServices } from "@/services";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request): Promise<Response> {
-  const s = getServices();
+  const s = await getServices();
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
     start(controller) {
       let closed = false;
+      let chain = Promise.resolve();
       const send = () => {
         if (closed) return;
-        try {
-          const items = listActivity(s.fdb, 100);
-          controller.enqueue(encoder.encode(`event: activity\ndata: ${JSON.stringify({ items })}\n\n`));
-        } catch {
-          // ignore
-        }
+        chain = chain.then(async () => {
+          if (closed) return;
+          try {
+            const items = await listActivity(s.fdb, 100);
+            if (closed) return;
+            controller.enqueue(
+              encoder.encode(`event: activity\ndata: ${JSON.stringify({ items })}\n\n`),
+            );
+          } catch {
+            // ignore
+          }
+        });
       };
 
       send();

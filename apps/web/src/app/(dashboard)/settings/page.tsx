@@ -4,9 +4,9 @@ import { getServices } from "@/services";
 
 export const dynamic = "force-dynamic";
 
-export default function SettingsPage() {
-  const s = getServices();
-  const cfg = loadSettings(s.fdb);
+export default async function SettingsPage() {
+  const s = await getServices();
+  const cfg = await loadSettings(s.fdb);
   return (
     <GeneralSettingsClient
       defaultHarness={cfg.defaultHarness}

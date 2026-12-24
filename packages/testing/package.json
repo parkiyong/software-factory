@@ -16,7 +16,7 @@
     "@factory/driver": "0.1.0",
     "@factory/events": "0.1.0",
     "@factory/git-host": "0.1.0",
-    "@factory/queue": "0.1.0",
+    "@factory/workflows": "0.1.0",
     "@factory/sandbox": "0.1.0",
     "@factory/sources": "0.1.0",
     "zod": "4.6.7"

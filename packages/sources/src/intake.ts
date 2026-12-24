@@ -11,7 +11,6 @@ import {
   getRepo,
   isJobPruned,
   loadSettings,
-  scheduleJobWake,
   type FactoryDb,
 } from "@factory/db";
 import type { IncomingTicket } from "./adapter.js";
@@ -25,18 +24,18 @@ export type ClaimResult =
   | { kind: "claimed"; jobId: JobId; jobKey: string; duplicate: boolean }
   | { kind: "refused"; reason: "job_pruned" };
 
-export function claimJob(
+export async function claimJob(
   fdb: FactoryDb,
   ticket: IncomingTicket,
   actor: string,
-): ClaimResult {
-  if (isJobPruned(fdb, ticket.source, ticket.externalId)) {
+): Promise<ClaimResult> {
+  if (await isJobPruned(fdb, ticket.source, ticket.externalId)) {
     return { kind: "refused", reason: "job_pruned" };
   }
 
   const jobId = deterministicJobId(ticket.source, ticket.externalId);
-  const settings = loadSettings(fdb);
-  const repoRow = getRepo(fdb, ticket.repo);
+  const settings = await loadSettings(fdb);
+  const repoRow = await getRepo(fdb, ticket.repo);
 
   const candidates: HarnessCandidate[] = [
     {
@@ -66,7 +65,7 @@ export function claimJob(
   const chosen = resolveHarness(candidates);
   const branch = branchNameOf(ticket.jobKey, 1);
 
-  const res = appendEvent(fdb, {
+  const res = await appendEvent(fdb, {
     stream: `job:${jobId}`,
     idempotencyKey: `claim:${ticket.source}:${ticket.externalId}`,
     type: "job.claimed",
@@ -85,10 +84,6 @@ export function claimJob(
       branch,
     },
   });
-
-  if (!res.duplicate) {
-    scheduleJobWake(fdb, jobId, Date.now(), "claimed");
-  }
 
   return { kind: "claimed", jobId, jobKey: ticket.jobKey, duplicate: res.duplicate };
 }

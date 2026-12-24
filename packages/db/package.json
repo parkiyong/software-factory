@@ -10,12 +10,15 @@
     }
   },
   "dependencies": {
+    "@electric-sql/pglite": "0.6.4",
     "@factory/core": "0.1.0",
     "@factory/events": "0.1.0",
     "drizzle-orm": "1.0.0-rc.6",
+    "pg": "8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@types/pg": "8.23.1",
     "drizzle-kit": "1.0.0-rc.6"
   }
 }

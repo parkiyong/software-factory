@@ -12,7 +12,6 @@ import {
   type SpendPeriod,
 } from "@factory/core";
 import {
-  runMigrations,
   keyRingFromEnv,
   latestEventSeq,
   listConnections,
@@ -22,96 +21,103 @@ import {
   loadSettings,
   openDatabase,
   openSealed,
+  runMigrations,
   setOnCommitHook,
   type FactoryDb,
   type KeyRing,
 } from "@factory/db";
 import type { StoredEvent } from "@factory/events";
 import { GitHubAppAdapter } from "@factory/git-host";
-import { SqliteTaskQueue } from "@factory/queue";
+import {
+  createHatchetClient,
+  HatchetWorkflowClient,
+  type WorkflowClient,
+} from "@factory/workflows";
 
 export class EventHub {
   private readonly listeners = new Set<(seq: number) => void>();
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private unlisten: (() => Promise<void>) | null = null;
+  private listeningPromise: Promise<void> | null = null;
   private lastSeq = 0;
 
-  constructor(private readonly fdb: FactoryDb) {
+  constructor(private readonly fdb: FactoryDb) {}
+
+  async init(): Promise<void> {
     try {
-      this.lastSeq = latestEventSeq(fdb);
+      this.lastSeq = await latestEventSeq(this.fdb);
     } catch {
       this.lastSeq = 0;
     }
+    await this.ensureListening();
+  }
+
+  private async ensureListening(): Promise<void> {
+    if (this.unlisten || this.listeningPromise) return;
+    this.listeningPromise = this.fdb
+      .listen("factory_events", (payload) => {
+        const parsed = Number.parseInt(payload, 10);
+        this.notify(Number.isFinite(parsed) ? parsed : undefined);
+      })
+      .then((unlisten) => {
+        this.unlisten = unlisten;
+      })
+      .catch(() => {
+        // LISTEN failure will be retried on next subscribe.
+      })
+      .finally(() => {
+        this.listeningPromise = null;
+      });
+    await this.listeningPromise;
   }
 
   subscribe(fn: (seq: number) => void): () => void {
     this.listeners.add(fn);
-    if (!this.pollTimer) {
-      this.pollTimer = setInterval(() => this.check(), 500);
-      this.pollTimer.unref?.();
-    }
+    void this.ensureListening();
     return () => {
       this.listeners.delete(fn);
-      if (this.listeners.size === 0 && this.pollTimer) {
-        clearInterval(this.pollTimer);
-        this.pollTimer = null;
-      }
     };
   }
 
   notify(seq?: number): void {
-    const cur = seq ?? this.safeLatestSeq();
-    if (cur > this.lastSeq) {
-      this.lastSeq = cur;
-      for (const fn of this.listeners) {
-        try {
-          fn(cur);
-        } catch {
-          // Listener errors must not break broadcast.
-        }
+    if (seq !== undefined) {
+      if (seq > this.lastSeq) {
+        this.lastSeq = seq;
+        this.broadcast(seq);
       }
-    } else if (seq === undefined) {
-      for (const fn of this.listeners) {
-        try {
-          fn(this.lastSeq);
-        } catch {
-          // ignore
-        }
-      }
+      return;
     }
+    void latestEventSeq(this.fdb)
+      .then((cur) => {
+        if (cur >= this.lastSeq) {
+          this.lastSeq = cur;
+          this.broadcast(cur);
+        }
+      })
+      .catch(() => {
+        this.broadcast(this.lastSeq);
+      });
   }
 
-  private check(): void {
-    const cur = this.safeLatestSeq();
-    if (cur > this.lastSeq) {
-      this.lastSeq = cur;
-      for (const fn of this.listeners) {
-        try {
-          fn(cur);
-        } catch {
-          // ignore
-        }
+  private broadcast(seq: number): void {
+    for (const fn of this.listeners) {
+      try {
+        fn(seq);
+      } catch {
+        // Listener errors must not break broadcast.
       }
-    }
-  }
-
-  private safeLatestSeq(): number {
-    try {
-      return latestEventSeq(this.fdb);
-    } catch {
-      return this.lastSeq;
     }
   }
 }
 
 export interface WebServices {
   fdb: FactoryDb;
-  queue: SqliteTaskQueue;
+  workflows: WorkflowClient;
   keyRing: KeyRing;
   hub: EventHub;
   workerUrl: string;
   rpcSecret: string;
   publicUrl: string;
-  databasePath: string;
+  hatchetDashboardUrl: string | null;
   minDiskFreePct: number;
   maxConcurrentJobs: number;
   retentionDays: number;
@@ -119,37 +125,62 @@ export interface WebServices {
 }
 
 declare global {
-  var __factoryWebServices: WebServices | undefined;
+  var __factoryWebServicesPromise: Promise<WebServices> | undefined;
 }
 
-function pingWorker(workerUrl: string, rpcSecret: string, pathname: string, body?: unknown): void {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (rpcSecret) headers.authorization = `Bearer ${rpcSecret}`;
-  void fetch(`${workerUrl.replace(/\/$/, "")}${pathname}`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body ?? {}),
-    signal: AbortSignal.timeout(3000),
-  }).catch(() => {
-    // Worker polls SQLite every 1 s as fallback.
-  });
+function createUnconfiguredWorkflowClient(dashboardUrl: string | null): WorkflowClient {
+  const err = () =>
+    new Error(
+      "HATCHET_CLIENT_TOKEN is not configured. Run ./scripts/init-hatchet-token.sh and set HATCHET_CLIENT_TOKEN.",
+    );
+  return {
+    startJobLifecycle: async () => {
+      throw err();
+    },
+    signalJob: async () => {
+      throw err();
+    },
+    triggerTask: async () => {
+      throw err();
+    },
+    getRunStatus: async () => "missing",
+    cancelRun: async () => "not_found",
+    getHealthMetrics: async () => ({
+      pendingTasks: 0,
+      runningTasks: 0,
+      failedSteps: [],
+      hatchetDashboardUrl: dashboardUrl,
+    }),
+  };
 }
 
-export function getServices(): WebServices {
-  if (globalThis.__factoryWebServices) {
-    return globalThis.__factoryWebServices;
-  }
-  const databasePath = path.resolve(/*turbopackIgnore: true*/ process.env.DATABASE_PATH ?? "/data/factory.db");
-  fs.mkdirSync(/*turbopackIgnore: true*/ path.dirname(databasePath), { recursive: true });
-  const fdb = openDatabase(databasePath);
-  const migrationsCandidate = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "packages/db/drizzle");
-  const migrationsAlt = path.resolve(/*turbopackIgnore: true*/ process.cwd(), "../../packages/db/drizzle");
-  runMigrations(fdb, fs.existsSync(/*turbopackIgnore: true*/ migrationsCandidate) ? migrationsCandidate : migrationsAlt);
+async function initServices(): Promise<WebServices> {
+  const databaseUrl =
+    process.env.DATABASE_URL ?? "postgresql://factory:factory@postgres:5432/factory";
+  const fdb = openDatabase(databaseUrl);
+  const migrationsCandidate = path.resolve(
+    /*turbopackIgnore: true*/ process.cwd(),
+    "packages/db/drizzle",
+  );
+  const migrationsAlt = path.resolve(
+    /*turbopackIgnore: true*/ process.cwd(),
+    "../../packages/db/drizzle",
+  );
+  await runMigrations(
+    fdb,
+    fs.existsSync(/*turbopackIgnore: true*/ migrationsCandidate)
+      ? migrationsCandidate
+      : migrationsAlt,
+  );
+
   const keyRing = keyRingFromEnv();
   const hub = new EventHub(fdb);
+  await hub.init();
+
   const workerUrl = process.env.WORKER_INTERNAL_URL ?? "http://worker:4000";
   const rpcSecret = process.env.INTERNAL_RPC_SECRET ?? "";
   const publicUrl = process.env.FACTORY_PUBLIC_URL ?? "http://localhost:3000";
+  const hatchetDashboardUrl = process.env.HATCHET_DASHBOARD_URL ?? null;
   const minDiskFreePct = Number(process.env.FACTORY_MIN_DISK_FREE_PCT ?? 15) || 15;
   const maxConcurrentJobs = Number(process.env.FACTORY_MAX_CONCURRENT_JOBS ?? 4) || 4;
   const retentionDays = Number(process.env.FACTORY_RETENTION_DAYS ?? 90) || 90;
@@ -159,27 +190,38 @@ export function getServices(): WebServices {
     hub.notify(events.at(-1)?.seq);
   });
 
-  const queue = new SqliteTaskQueue(fdb, {
-    onEnqueued: () => pingWorker(workerUrl, rpcSecret, "/internal/task-ping"),
-    onCancelRequested: (runId) => pingWorker(workerUrl, rpcSecret, "/internal/task-cancel", { runId }),
-  });
+  let workflows: WorkflowClient;
+  if (process.env.HATCHET_CLIENT_TOKEN) {
+    const hatchet = createHatchetClient(process.env);
+    workflows = new HatchetWorkflowClient(hatchet, { dashboardUrl: hatchetDashboardUrl });
+  } else {
+    workflows = createUnconfiguredWorkflowClient(hatchetDashboardUrl);
+  }
 
-  const services: WebServices = {
+  return {
     fdb,
-    queue,
+    workflows,
     keyRing,
     hub,
     workerUrl,
     rpcSecret,
     publicUrl,
-    databasePath,
+    hatchetDashboardUrl,
     minDiskFreePct,
     maxConcurrentJobs,
     retentionDays,
     trustProxyHeaders,
   };
-  globalThis.__factoryWebServices = services;
-  return services;
+}
+
+export function getServices(): Promise<WebServices> {
+  if (!globalThis.__factoryWebServicesPromise) {
+    globalThis.__factoryWebServicesPromise = initServices().catch((err) => {
+      globalThis.__factoryWebServicesPromise = undefined;
+      throw err;
+    });
+  }
+  return globalThis.__factoryWebServicesPromise;
 }
 
 export interface LensResponse {
@@ -196,7 +238,7 @@ export async function fetchLens(
   kind: "diff" | "tree" | "file",
   params: { path?: string; base?: string } = {},
 ): Promise<LensResponse> {
-  const s = getServices();
+  const s = await getServices();
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (s.rpcSecret) headers.authorization = `Bearer ${s.rpcSecret}`;
   try {
@@ -226,11 +268,13 @@ export async function fetchLens(
   }
 }
 
-export function loadGitHubAdapter(): GitHubAppAdapter | null {
-  const s = getServices();
-  const row = s.fdb.sqlite
-    .prepare("SELECT app_id, installation_id, sealed_secrets FROM github_app WHERE id = 'default'")
-    .get() as { app_id: number; installation_id: number | null; sealed_secrets: string } | undefined;
+export async function loadGitHubAdapter(): Promise<GitHubAppAdapter | null> {
+  const s = await getServices();
+  const row = await s.fdb.queryOne<{
+    app_id: number | string;
+    installation_id: number | string | null;
+    sealed_secrets: string;
+  }>("SELECT app_id, installation_id, sealed_secrets FROM github_app WHERE id = 'default'");
   if (!row) return null;
   try {
     const secrets = JSON.parse(openSealed(s.keyRing, "github_app:default", row.sealed_secrets)) as {
@@ -238,9 +282,9 @@ export function loadGitHubAdapter(): GitHubAppAdapter | null {
       webhookSecret?: string;
     };
     return new GitHubAppAdapter({
-      appId: row.app_id,
+      appId: Number(row.app_id),
       privateKeyPem: secrets.privateKeyPem,
-      installationId: row.installation_id ?? 0,
+      installationId: row.installation_id ? Number(row.installation_id) : 0,
       webhookSecret: secrets.webhookSecret,
     });
   } catch {
@@ -248,7 +292,7 @@ export function loadGitHubAdapter(): GitHubAppAdapter | null {
   }
 }
 
-export function loadGitHubMeta(): {
+export async function loadGitHubMeta(): Promise<{
   configured: boolean;
   appId: number | null;
   slug: string | null;
@@ -256,16 +300,22 @@ export function loadGitHubMeta(): {
   installationId: number | null;
   htmlUrl: string | null;
   lastPollAtMs: number | null;
-} {
-  const s = getServices();
-  const row = s.fdb.sqlite
-    .prepare("SELECT app_id, slug, owner_login, installation_id, html_url FROM github_app WHERE id = 'default'")
-    .get() as
-    | { app_id: number; slug: string; owner_login: string; installation_id: number | null; html_url: string }
-    | undefined;
-  const srcRow = s.fdb.sqlite
-    .prepare("SELECT last_poll_at_ms FROM source_connections WHERE kind = 'github'")
-    .get() as { last_poll_at_ms: number | null } | undefined;
+}> {
+  const s = await getServices();
+  const row = await s.fdb.queryOne<{
+    app_id: number | string;
+    slug: string;
+    owner_login: string;
+    installation_id: number | string | null;
+    html_url: string;
+  }>("SELECT app_id, slug, owner_login, installation_id, html_url FROM github_app WHERE id = 'default'");
+  const srcRow = await s.fdb.queryOne<{ last_poll_at_ms: number | string | null }>(
+    "SELECT last_poll_at_ms FROM source_connections WHERE kind = 'github'",
+  );
+  const lastPollAtMs =
+    srcRow?.last_poll_at_ms !== null && srcRow?.last_poll_at_ms !== undefined
+      ? Number(srcRow.last_poll_at_ms)
+      : null;
   if (!row) {
     return {
       configured: false,
@@ -274,52 +324,60 @@ export function loadGitHubMeta(): {
       ownerLogin: null,
       installationId: null,
       htmlUrl: null,
-      lastPollAtMs: srcRow?.last_poll_at_ms ?? null,
+      lastPollAtMs,
     };
   }
   return {
     configured: true,
-    appId: row.app_id,
+    appId: Number(row.app_id),
     slug: row.slug,
     ownerLogin: row.owner_login,
-    installationId: row.installation_id,
+    installationId: row.installation_id === null ? null : Number(row.installation_id),
     htmlUrl: row.html_url,
-    lastPollAtMs: srcRow?.last_poll_at_ms ?? null,
+    lastPollAtMs,
   };
 }
 
-export function loadTeamsMeta(): {
+export async function loadTeamsMeta(): Promise<{
   configured: boolean;
   enabled: boolean;
   mode: string;
   hasWebhook: boolean;
   hasBot: boolean;
-} {
-  const s = getServices();
-  const row = s.fdb.sqlite
-    .prepare("SELECT mode, enabled, config_json FROM chat_connections WHERE kind = 'teams'")
-    .get() as { mode: string; enabled: number; config_json: string } | undefined;
+}> {
+  const s = await getServices();
+  const row = await s.fdb.queryOne<{ mode: string; enabled: boolean; config_json: string }>(
+    "SELECT mode, enabled, config_json FROM chat_connections WHERE kind = 'teams'",
+  );
   if (!row) {
     return { configured: false, enabled: false, mode: "webhook", hasWebhook: false, hasBot: false };
   }
   const cfg = JSON.parse(row.config_json) as Partial<TeamsConfig>;
   return {
     configured: true,
-    enabled: row.enabled === 1,
+    enabled: Boolean(row.enabled),
     mode: row.mode,
     hasWebhook: Boolean(cfg.webhookUrl),
     hasBot: Boolean(cfg.botAppId),
   };
 }
 
-export function loadTeamsConfig(): TeamsConfig | null {
-  const s = getServices();
-  const row = s.fdb.sqlite
-    .prepare("SELECT mode, enabled, config_json, sealed_secrets FROM chat_connections WHERE kind = 'teams'")
-    .get() as { mode: string; enabled: number; config_json: string; sealed_secrets: string } | undefined;
-  if (!row || row.enabled !== 1) return null;
+export async function loadTeamsConfig(): Promise<TeamsConfig | null> {
+  const s = await getServices();
+  const row = await s.fdb.queryOne<{
+    mode: string;
+    enabled: boolean;
+    config_json: string;
+    sealed_secrets: string;
+  }>("SELECT mode, enabled, config_json, sealed_secrets FROM chat_connections WHERE kind = 'teams'");
+  if (!row || !row.enabled) return null;
   try {
-    const cfg = JSON.parse(row.config_json) as { webhookUrl?: string; botAppId?: string; serviceUrl?: string; conversationId?: string };
+    const cfg = JSON.parse(row.config_json) as {
+      webhookUrl?: string;
+      botAppId?: string;
+      serviceUrl?: string;
+      conversationId?: string;
+    };
     const sec = JSON.parse(openSealed(s.keyRing, "chat_connections:teams", row.sealed_secrets)) as {
       botAppSecret?: string;
       botAppPassword?: string;
@@ -337,15 +395,19 @@ export function loadTeamsConfig(): TeamsConfig | null {
   }
 }
 
-export function loadSetupSteps(): SetupStep[] {
-  const s = getServices();
-  const keyConfirmed =
-    s.fdb.sqlite.prepare("SELECT 1 FROM events WHERE type = 'key_backup.confirmed' LIMIT 1").get() !== undefined;
-  const gh = loadGitHubMeta();
-  const harnesses = listConnections(s.fdb);
-  const teams = loadTeamsMeta();
-  const repos = listRepos(s.fdb).filter((r) => r.enabled);
-  const jobsCount = (s.fdb.sqlite.prepare("SELECT COUNT(*) AS c FROM jobs").get() as { c: number }).c;
+export async function loadSetupSteps(): Promise<SetupStep[]> {
+  const s = await getServices();
+  const [keyRow, gh, harnesses, teams, allRepos, jobsRow] = await Promise.all([
+    s.fdb.queryOne("SELECT 1 FROM events WHERE type = 'key_backup.confirmed' LIMIT 1"),
+    loadGitHubMeta(),
+    listConnections(s.fdb),
+    loadTeamsMeta(),
+    listRepos(s.fdb),
+    s.fdb.queryOne<{ c: string | number }>("SELECT COUNT(*) AS c FROM jobs"),
+  ]);
+  const keyConfirmed = keyRow !== undefined;
+  const repos = allRepos.filter((r) => r.enabled);
+  const jobsCount = Number(jobsRow?.c ?? 0);
 
   return [
     {
@@ -422,6 +484,8 @@ export interface JobDetailData {
   revertStatus: string | null;
   revertReason: string | null;
   commandsUnpushed: number;
+  workflowRunId: string | null;
+  hatchetDashboardUrl: string | null;
   claimedAtMs: number;
   finishedAtMs: number | null;
   attempts: Array<{
@@ -436,7 +500,13 @@ export interface JobDetailData {
     checksPassed: number;
     checksTotal: number;
     evidence: {
-      stored: Array<{ name: string; blobSha: string; caption: string; width: number; height: number }>;
+      stored: Array<{
+        name: string;
+        blobSha: string;
+        caption: string;
+        width: number;
+        height: number;
+      }>;
     } | null;
     createdAtMs: number;
   }>;
@@ -470,23 +540,30 @@ export interface JobDetailData {
   latestSeq: number;
 }
 
-export function loadJobDetail(jobId: string): JobDetailData | null {
-  const s = getServices();
-  const r = s.fdb.sqlite.prepare("SELECT * FROM jobs WHERE id = ?").get(jobId) as
-    | Record<string, unknown>
-    | undefined;
+export async function loadJobDetail(jobId: string): Promise<JobDetailData | null> {
+  const s = await getServices();
+  const r = await s.fdb.queryOne<Record<string, unknown>>("SELECT * FROM jobs WHERE id = $1", [
+    jobId,
+  ]);
   if (!r) return null;
 
-  const attemptsRaw = s.fdb.sqlite
-    .prepare("SELECT * FROM attempts WHERE job_id = ? ORDER BY attempt DESC")
-    .all(jobId) as Array<Record<string, unknown>>;
-  const commandsRaw = s.fdb.sqlite
-    .prepare("SELECT * FROM commands WHERE job_id = ? ORDER BY created_at_ms DESC LIMIT 50")
-    .all(jobId) as Array<Record<string, unknown>>;
-  const turnsRaw = s.fdb.sqlite
-    .prepare("SELECT * FROM turns WHERE job_id = ? ORDER BY attempt ASC, n ASC")
-    .all(jobId) as Array<Record<string, unknown>>;
-  const events = listJobEvents(s.fdb, jobId, 0, 500);
+  const [attemptsRaw, commandsRaw, turnsRaw, events] = await Promise.all([
+    s.fdb.query<Record<string, unknown>>(
+      "SELECT * FROM attempts WHERE job_id = $1 ORDER BY attempt DESC",
+      [jobId],
+    ),
+    s.fdb.query<Record<string, unknown>>(
+      "SELECT * FROM commands WHERE job_id = $1 ORDER BY created_at_ms DESC LIMIT 50",
+      [jobId],
+    ),
+    s.fdb.query<Record<string, unknown>>(
+      "SELECT * FROM turns WHERE job_id = $1 ORDER BY attempt ASC, n ASC",
+      [jobId],
+    ),
+    listJobEvents(s.fdb, jobId, 0, 500),
+  ]);
+
+  const latestSeq = events.at(-1)?.seq ?? (await latestEventSeq(s.fdb));
 
   return {
     id: String(r.id),
@@ -520,6 +597,8 @@ export function loadJobDetail(jobId: string): JobDetailData | null {
     revertStatus: (r.revert_status as string | null) ?? null,
     revertReason: (r.revert_reason as string | null) ?? null,
     commandsUnpushed: Number(r.commands_unpushed ?? 0),
+    workflowRunId: (r.workflow_run_id as string | null) ?? null,
+    hatchetDashboardUrl: s.hatchetDashboardUrl,
     claimedAtMs: Number(r.claimed_at_ms),
     finishedAtMs: r.finished_at_ms === null ? null : Number(r.finished_at_ms),
     attempts: attemptsRaw.map((a) => ({
@@ -535,7 +614,13 @@ export function loadJobDetail(jobId: string): JobDetailData | null {
       checksTotal: Number(a.checks_total ?? 0),
       evidence: a.evidence_json
         ? (JSON.parse(String(a.evidence_json)) as {
-            stored: Array<{ name: string; blobSha: string; caption: string; width: number; height: number }>;
+            stored: Array<{
+              name: string;
+              blobSha: string;
+              caption: string;
+              width: number;
+              height: number;
+            }>;
           })
         : null,
       createdAtMs: Number(a.created_at_ms),
@@ -567,7 +652,7 @@ export function loadJobDetail(jobId: string): JobDetailData | null {
       endedAtMs: t.ended_at_ms === null ? null : Number(t.ended_at_ms),
     })),
     events,
-    latestSeq: events.at(-1)?.seq ?? latestEventSeq(s.fdb),
+    latestSeq,
   };
 }
 
@@ -602,9 +687,9 @@ export interface SpendData {
   byRepo: SpendRow[];
 }
 
-export function loadSpendData(period: SpendPeriod): SpendData {
-  const s = getServices();
-  const settings = loadSettings(s.fdb);
+export async function loadSpendData(period: SpendPeriod): Promise<SpendData> {
+  const s = await getServices();
+  const settings = await loadSettings(s.fdb);
   const rate = settings.computeUsdPerHour;
 
   const bucketMs = period.bucket === "hour" ? 3_600_000 : 86_400_000;
@@ -620,37 +705,57 @@ export function loadSpendData(period: SpendPeriod): SpendData {
     return { bucketStartMs: ts, label, modelUsd: 0, computeUsd: 0, turns: 0 };
   });
 
-  const rows = s.fdb.sqlite
-    .prepare(
-      `SELECT t.harness, t.model, j.repo, t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_write_tokens, t.cost_usd, t.started_at_ms, t.ended_at_ms
-       FROM turns t JOIN jobs j ON j.id = t.job_id
-       WHERE t.started_at_ms >= ? AND t.started_at_ms <= ?
-       UNION ALL
-       SELECT harness, model, repo, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, started_at_ms, ended_at_ms
-       FROM pruned_turns
-       WHERE started_at_ms >= ? AND started_at_ms <= ?`,
-    )
-    .all(period.fromMs, period.toMs, period.fromMs, period.toMs) as Array<{
+  const rows = await s.fdb.query<{
     harness: string;
     model: string | null;
     repo: string;
-    input_tokens: number;
-    output_tokens: number;
-    cache_read_tokens: number;
-    cache_write_tokens: number;
+    input_tokens: number | string;
+    output_tokens: number | string;
+    cache_read_tokens: number | string;
+    cache_write_tokens: number | string;
     cost_usd: string | null;
-    started_at_ms: number;
-    ended_at_ms: number | null;
-  }>;
+    started_at_ms: number | string;
+    ended_at_ms: number | string | null;
+  }>(
+    `SELECT t.harness, t.model, j.repo, t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_write_tokens, t.cost_usd, t.started_at_ms, t.ended_at_ms
+     FROM turns t JOIN jobs j ON j.id = t.job_id
+     WHERE t.started_at_ms >= $1 AND t.started_at_ms <= $2
+     UNION ALL
+     SELECT harness, model, repo, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, started_at_ms, ended_at_ms
+     FROM pruned_turns
+     WHERE started_at_ms >= $3 AND started_at_ms <= $4`,
+    [period.fromMs, period.toMs, period.fromMs, period.toMs],
+  );
 
-  type Acc = { turns: number; unpriced: number; tokens: number; modelUsd: number; seconds: number; spark: number[] };
+  type Acc = {
+    turns: number;
+    unpriced: number;
+    tokens: number;
+    modelUsd: number;
+    seconds: number;
+    spark: number[];
+  };
   const byH = new Map<string, Acc>();
   const byM = new Map<string, Acc>();
   const byR = new Map<string, Acc>();
-  const bump = (map: Map<string, Acc>, key: string, idx: number, tokens: number, mUsd: number | null, secs: number) => {
+  const bump = (
+    map: Map<string, Acc>,
+    key: string,
+    idx: number,
+    tokens: number,
+    mUsd: number | null,
+    secs: number,
+  ) => {
     let acc = map.get(key);
     if (!acc) {
-      acc = { turns: 0, unpriced: 0, tokens: 0, modelUsd: 0, seconds: 0, spark: Array(Math.min(bucketCount, 12)).fill(0) as number[] };
+      acc = {
+        turns: 0,
+        unpriced: 0,
+        tokens: 0,
+        modelUsd: 0,
+        seconds: 0,
+        spark: Array(Math.min(bucketCount, 12)).fill(0) as number[],
+      };
       map.set(key, acc);
     }
     acc.turns += 1;
@@ -658,7 +763,10 @@ export function loadSpendData(period: SpendPeriod): SpendData {
     acc.seconds += secs;
     if (mUsd !== null) acc.modelUsd += mUsd;
     else acc.unpriced += 1;
-    const sIdx = Math.min(acc.spark.length - 1, Math.floor((idx / Math.max(1, bucketCount)) * acc.spark.length));
+    const sIdx = Math.min(
+      acc.spark.length - 1,
+      Math.floor((idx / Math.max(1, bucketCount)) * acc.spark.length),
+    );
     acc.spark[sIdx] = (acc.spark[sIdx] ?? 0) + (mUsd ?? 0) + computeUsd(secs, rate);
   };
 
@@ -667,10 +775,19 @@ export function loadSpendData(period: SpendPeriod): SpendData {
   let unpricedTurns = 0;
 
   for (const row of rows) {
-    const idx = Math.max(0, Math.min(bucketCount - 1, Math.floor((row.started_at_ms - startAligned) / bucketMs)));
-    const tokens = row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_write_tokens;
+    const startedMs = Number(row.started_at_ms);
+    const endedMs = row.ended_at_ms === null ? null : Number(row.ended_at_ms);
+    const idx = Math.max(
+      0,
+      Math.min(bucketCount - 1, Math.floor((startedMs - startAligned) / bucketMs)),
+    );
+    const tokens =
+      Number(row.input_tokens) +
+      Number(row.output_tokens) +
+      Number(row.cache_read_tokens) +
+      Number(row.cache_write_tokens);
     const mUsd = row.cost_usd !== null ? Number(row.cost_usd) : null;
-    const secs = Math.max(0, ((row.ended_at_ms ?? row.started_at_ms + 30_000) - row.started_at_ms) / 1000);
+    const secs = Math.max(0, ((endedMs ?? startedMs + 30_000) - startedMs) / 1000);
     const cUsd = computeUsd(secs, rate);
 
     const b = series[idx];
@@ -739,62 +856,65 @@ export interface HealthPageData {
   warmBarsByRepo: Record<string, SnapshotBuildBar[]>;
 }
 
-export function loadHealthData(nowMs = Date.now()): HealthPageData {
-  const s = getServices();
-  const heartbeats = listHeartbeats(s.fdb);
-  const settings = loadSettings(s.fdb);
-  const gh = loadGitHubMeta();
-  const teams = loadTeamsMeta();
-  const connections = listConnections(s.fdb);
-
-  const pendingTasks = (
-    s.fdb.sqlite.prepare("SELECT COUNT(*) AS c FROM task_runs WHERE status IN ('pending','running')").get() as { c: number }
-  ).c;
-  const failedTasks = s.fdb.sqlite
-    .prepare(
-      "SELECT task_name, last_error, COUNT(*) AS streak FROM task_runs WHERE status = 'failed' GROUP BY task_name ORDER BY MAX(updated_at_ms) DESC LIMIT 5",
-    )
-    .all() as Array<{ task_name: string; last_error: string | null; streak: number }>;
-
-  const deliveries24h = (
-    s.fdb.sqlite
-      .prepare("SELECT COUNT(*) AS c FROM events WHERE type = 'delivery.recorded' AND created_at_ms >= ?")
-      .get(nowMs - 86_400_000) as { c: number }
-  ).c;
-  const lastDeliveryRow = s.fdb.sqlite
-    .prepare("SELECT MAX(created_at_ms) AS m FROM events WHERE type = 'delivery.recorded'")
-    .get() as { m: number | null };
-
-  const activeSandboxes = (
-    s.fdb.sqlite.prepare("SELECT COUNT(*) AS c FROM attempts WHERE sandbox_state = 'running'").get() as { c: number }
-  ).c;
-  const stoppedSandboxes = (
-    s.fdb.sqlite.prepare("SELECT COUNT(*) AS c FROM attempts WHERE sandbox_state = 'suspended'").get() as { c: number }
-  ).c;
-
-  let sqliteSizeBytes = 0;
-  let walSizeBytes = 0;
-  try {
-    if (fs.existsSync(/*turbopackIgnore: true*/ s.databasePath)) {
-      sqliteSizeBytes = fs.statSync(/*turbopackIgnore: true*/ s.databasePath).size;
-    }
-    if (fs.existsSync(/*turbopackIgnore: true*/ `${s.databasePath}-wal`)) {
-      walSizeBytes = fs.statSync(/*turbopackIgnore: true*/ `${s.databasePath}-wal`).size;
-    }
-  } catch {
-    // ignore stat failure
-  }
-
-  const baseRows = s.fdb.sqlite
-    .prepare("SELECT id, script_hash, status, duration_ms, error, created_at_ms FROM base_snapshots ORDER BY created_at_ms DESC LIMIT 90")
-    .all() as Array<{
-    id: string;
-    script_hash: string;
-    status: string;
-    duration_ms: number | null;
-    error: string | null;
-    created_at_ms: number;
-  }>;
+export async function loadHealthData(nowMs = Date.now()): Promise<HealthPageData> {
+  const s = await getServices();
+  const [
+    heartbeats,
+    settings,
+    gh,
+    teams,
+    connections,
+    workflowMetrics,
+    deliveries24hRow,
+    lastDeliveryRow,
+    activeSbRow,
+    stoppedSbRow,
+    dbSizeBytes,
+    baseRows,
+    warmRows,
+  ] = await Promise.all([
+    listHeartbeats(s.fdb),
+    loadSettings(s.fdb),
+    loadGitHubMeta(),
+    loadTeamsMeta(),
+    listConnections(s.fdb),
+    s.workflows.getHealthMetrics(),
+    s.fdb.queryOne<{ c: string | number }>(
+      "SELECT COUNT(*) AS c FROM events WHERE type = 'delivery.recorded' AND created_at_ms >= $1",
+      [nowMs - 86_400_000],
+    ),
+    s.fdb.queryOne<{ m: string | number | null }>(
+      "SELECT MAX(created_at_ms) AS m FROM events WHERE type = 'delivery.recorded'",
+    ),
+    s.fdb.queryOne<{ c: string | number }>(
+      "SELECT COUNT(*) AS c FROM attempts WHERE sandbox_state = 'running'",
+    ),
+    s.fdb.queryOne<{ c: string | number }>(
+      "SELECT COUNT(*) AS c FROM attempts WHERE sandbox_state = 'suspended'",
+    ),
+    s.fdb.databaseSizeBytes().catch(() => 0),
+    s.fdb.query<{
+      id: string;
+      script_hash: string;
+      status: string;
+      duration_ms: number | string | null;
+      error: string | null;
+      created_at_ms: number | string;
+    }>(
+      "SELECT id, script_hash, status, duration_ms, error, created_at_ms FROM base_snapshots ORDER BY created_at_ms DESC LIMIT 90",
+    ),
+    s.fdb.query<{
+      id: string;
+      repo: string;
+      warm_key: string;
+      status: string;
+      duration_ms: number | string | null;
+      error: string | null;
+      created_at_ms: number | string;
+    }>(
+      "SELECT id, repo, warm_key, status, duration_ms, error, created_at_ms FROM warm_snapshots ORDER BY created_at_ms DESC LIMIT 360",
+    ),
+  ]);
 
   let consecutiveBaseFailures = 0;
   for (const b of baseRows) {
@@ -802,18 +922,6 @@ export function loadHealthData(nowMs = Date.now()): HealthPageData {
     else break;
   }
   const latestBase = baseRows[0];
-
-  const warmRows = s.fdb.sqlite
-    .prepare("SELECT id, repo, warm_key, status, duration_ms, error, created_at_ms FROM warm_snapshots ORDER BY created_at_ms DESC LIMIT 360")
-    .all() as Array<{
-    id: string;
-    repo: string;
-    warm_key: string;
-    status: string;
-    duration_ms: number | null;
-    error: string | null;
-    created_at_ms: number;
-  }>;
 
   const warmBarsByRepo: Record<string, SnapshotBuildBar[]> = {};
   const latestWarmByRepo = new Map<string, { status: string; error: string | null }>();
@@ -828,9 +936,9 @@ export function loadHealthData(nowMs = Date.now()): HealthPageData {
         target: w.repo,
         kind: "warm",
         status: w.status,
-        durationMs: w.duration_ms,
+        durationMs: w.duration_ms === null ? null : Number(w.duration_ms),
         error: w.error,
-        createdAtMs: w.created_at_ms,
+        createdAtMs: Number(w.created_at_ms),
         label: w.warm_key.slice(0, 10),
       });
     }
@@ -842,47 +950,58 @@ export function loadHealthData(nowMs = Date.now()): HealthPageData {
   const diskPct =
     typeof heartbeats.sweep?.detail.diskFreePct === "number"
       ? heartbeats.sweep.detail.diskFreePct
-      : null;
+      : typeof heartbeats.reconcile?.detail.diskFreePct === "number"
+        ? heartbeats.reconcile.detail.diskFreePct
+        : null;
 
   const readings: HealthReadings = {
     reconcileAtMs: heartbeats.reconcile?.atMs ?? null,
-    pendingTasks,
-    failedSteps: failedTasks.map((f) => ({
-      step: f.task_name,
+    pendingTasks: workflowMetrics.pendingTasks,
+    failedSteps: workflowMetrics.failedSteps.map((f) => ({
+      step: f.taskName,
       errorClass: "task_failed",
-      message: f.last_error ?? "Unknown error",
+      message: f.lastError ?? "Unknown error",
       streak: f.streak,
     })),
+    hatchetDashboardUrl: workflowMetrics.hatchetDashboardUrl ?? s.hatchetDashboardUrl,
     sources: [
       {
         kind: "github",
         configured: gh.configured,
         lastPollAtMs: gh.lastPollAtMs,
-        lastDeliveryAtMs: lastDeliveryRow.m,
-        deliveries24h,
+        lastDeliveryAtMs:
+          lastDeliveryRow?.m !== null && lastDeliveryRow?.m !== undefined
+            ? Number(lastDeliveryRow.m)
+            : null,
+        deliveries24h: Number(deliveries24hRow?.c ?? 0),
       },
     ],
     teamsConfigured: teams.configured && teams.enabled,
     connectedHarnesses: connections.length,
-    activeSandboxes,
-    stoppedSandboxes,
+    activeSandboxes: Number(activeSbRow?.c ?? 0),
+    stoppedSandboxes: Number(stoppedSbRow?.c ?? 0),
     maxConcurrentJobs: settings.maxInFlight || s.maxConcurrentJobs,
     lastSweepAtMs: heartbeats.sweep?.atMs ?? null,
     diskFreePct: diskPct,
     minDiskFreePct: s.minDiskFreePct,
-    sqliteSizeBytes,
-    walSizeBytes,
+    dbSizeBytes,
     baseSnapshot: {
       status: latestBase
-        ? ((latestBase.status === "retired" ? "ready" : latestBase.status) as HealthReadings["baseSnapshot"]["status"])
+        ? ((latestBase.status === "retired"
+            ? "ready"
+            : latestBase.status) as HealthReadings["baseSnapshot"]["status"])
         : "missing",
       consecutiveFailures: consecutiveBaseFailures,
       lastError: latestBase?.error ?? null,
-      updatedAtMs: latestBase?.created_at_ms ?? null,
+      updatedAtMs: latestBase ? Number(latestBase.created_at_ms) : null,
     },
     warmSnapshots: [...latestWarmByRepo.entries()].map(([repo, val]) => ({
       repo,
-      status: (val.status === "retired" ? "ready" : val.status) as "missing" | "building" | "ready" | "failed",
+      status: (val.status === "retired" ? "ready" : val.status) as
+        | "missing"
+        | "building"
+        | "ready"
+        | "failed",
       lastError: val.error,
     })),
   };
@@ -896,9 +1015,9 @@ export function loadHealthData(nowMs = Date.now()): HealthPageData {
       target: "Base image",
       kind: "base",
       status: b.status,
-      durationMs: b.duration_ms,
+      durationMs: b.duration_ms === null ? null : Number(b.duration_ms),
       error: b.error,
-      createdAtMs: b.created_at_ms,
+      createdAtMs: Number(b.created_at_ms),
       label: b.script_hash.slice(0, 10),
     })),
     warmBarsByRepo,

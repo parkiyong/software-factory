@@ -28,8 +28,8 @@ export interface HealthReadings {
   lastSweepAtMs: number | null;
   diskFreePct: number | null;
   minDiskFreePct: number;
-  sqliteSizeBytes: number;
-  walSizeBytes: number;
+  dbSizeBytes: number;
+  hatchetDashboardUrl?: string | null;
   baseSnapshot: {
     status: "missing" | "building" | "ready" | "failed";
     consecutiveFailures: number;

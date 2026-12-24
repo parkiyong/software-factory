@@ -10,25 +10,32 @@ export async function GET(
   const { id } = await context.params;
   const url = new URL(request.url);
   let cursor = Number.parseInt(url.searchParams.get("after") ?? "0", 10) || 0;
-  const s = getServices();
+  const s = await getServices();
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
     start(controller) {
       let closed = false;
+      let chain = Promise.resolve();
       const flush = () => {
         if (closed) return;
-        try {
-          const events = listJobEvents(s.fdb, id, cursor, 200);
-          if (events.length > 0) {
-            cursor = events.at(-1)?.seq ?? cursor;
-            controller.enqueue(
-              encoder.encode(`event: events\ndata: ${JSON.stringify({ events, seq: cursor })}\n\n`),
-            );
+        chain = chain.then(async () => {
+          if (closed) return;
+          try {
+            const events = await listJobEvents(s.fdb, id, cursor, 200);
+            if (closed) return;
+            if (events.length > 0) {
+              cursor = events.at(-1)?.seq ?? cursor;
+              controller.enqueue(
+                encoder.encode(
+                  `event: events\ndata: ${JSON.stringify({ events, seq: cursor })}\n\n`,
+                ),
+              );
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
-        }
+        });
       };
 
       flush();

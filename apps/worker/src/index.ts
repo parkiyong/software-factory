@@ -1,5 +1,9 @@
-import { runMigrations } from "@factory/db";
-import { TaskRunner, type TaskHandler, type TaskName } from "@factory/queue";
+import { runMigrations, setJobWorkflowRunId } from "@factory/db";
+import {
+  HatchetWorkerRuntime,
+  type HatchetWorkerRuntimeOptions,
+  type WorkflowHandlers,
+} from "@factory/workflows";
 import { startInternalServer } from "./internal-server.js";
 import { createDefaultWorkerDeps, type WorkerDeps } from "./services.js";
 import {
@@ -9,19 +13,25 @@ import {
   handlePollSources,
   handleReconcile,
   handleRetention,
+  handleSweepSandboxes,
   handleSyncRepo,
 } from "./tasks/ops.js";
 import {
-  handleAdvanceJob,
+  handleEvaluateJobStep,
+  handleExecuteJobStep,
   handleOpenPr,
   handleRunChecks,
   handleRunCommand,
   handleRunTurn,
 } from "./tasks/pipeline.js";
 
-export function buildTaskHandlers(deps: WorkerDeps): Partial<Record<TaskName, TaskHandler>> {
+export function buildWorkflowHandlers(deps: WorkerDeps): WorkflowHandlers {
   return {
-    advanceJob: (ctx, args) => handleAdvanceJob(deps, ctx, args),
+    onLifecycleStarted: async (jobId, workflowRunId) => {
+      await setJobWorkflowRunId(deps.fdb, jobId, workflowRunId);
+    },
+    evaluateJobStep: (ctx, input) => handleEvaluateJobStep(deps, ctx, input),
+    executeJobStep: (ctx, input) => handleExecuteJobStep(deps, ctx, input),
     runTurn: (ctx, args) => handleRunTurn(deps, ctx, args),
     openPr: (ctx, args) => handleOpenPr(deps, ctx, args),
     runChecks: (ctx, args) => handleRunChecks(deps, ctx, args),
@@ -30,53 +40,45 @@ export function buildTaskHandlers(deps: WorkerDeps): Partial<Record<TaskName, Ta
     buildWarmSnapshot: (ctx, args) => handleBuildWarmSnapshot(deps, ctx, args),
     syncRepo: (ctx, args) => handleSyncRepo(deps, ctx, args),
     pollSources: () => handlePollSources(deps),
+    sweepSandboxes: () => handleSweepSandboxes(deps),
     chatSync: (ctx, args) => handleChatSync(deps, ctx, args),
     reconcile: (ctx, args) => handleReconcile(deps, ctx, args),
     retention: () => handleRetention(deps),
   };
 }
 
-export function createWorkerRunner(deps: WorkerDeps, maxJobs = 4): TaskRunner {
-  return new TaskRunner(deps.queue, {
-    pools: [
-      {
-        name: "fast",
-        taskNames: ["advanceJob", "openPr", "syncRepo", "pollSources", "chatSync", "reconcile", "retention"],
-        concurrency: 4,
-      },
-      {
-        name: "turns",
-        taskNames: ["runTurn", "runChecks", "runCommand", "connectLogin"],
-        concurrency: maxJobs,
-      },
-      {
-        name: "builds",
-        taskNames: ["buildBaseSnapshot", "buildWarmSnapshot"],
-        concurrency: 1,
-      },
-    ],
-    handlers: buildTaskHandlers(deps),
-    onReconcileTick: async (epochMinute) => {
-      await deps.queue.start("reconcile", { epochMinute }, `reconcile:${epochMinute}`);
-    },
-  });
+export function createWorkerRuntime(
+  deps: WorkerDeps,
+  opts: HatchetWorkerRuntimeOptions = {},
+): HatchetWorkerRuntime {
+  return new HatchetWorkerRuntime(deps.hatchet, buildWorkflowHandlers(deps), opts);
 }
 
 async function main(): Promise<void> {
-  const deps = createDefaultWorkerDeps();
-  runMigrations(deps.fdb);
+  const deps = await createDefaultWorkerDeps();
+  await runMigrations(deps.fdb);
   const maxJobs = Number(process.env.FACTORY_MAX_CONCURRENT_JOBS ?? 4) || 4;
-  const runner = createWorkerRunner(deps, maxJobs);
-  const server = startInternalServer(deps, runner);
-  runner.start();
+  const runtime = createWorkerRuntime(deps, { maxConcurrentJobs: maxJobs });
+  const server = startInternalServer(deps, runtime.workerId);
+  await runtime.start();
 
-  console.log(`Software Factory worker (${runner.workerId}) running.`);
+  console.log(`Software Factory worker (${runtime.workerId}) connected to Hatchet and running.`);
 
   const shutdown = async () => {
     console.log("Shutting down worker...");
-    server.close();
-    await runner.stop();
-    deps.fdb.close();
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        server.closeAllConnections?.();
+        resolve();
+      }, 5_000);
+      timer.unref?.();
+      server.close(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    await runtime.stop();
+    await deps.fdb.close();
     process.exit(0);
   };
   process.on("SIGTERM", () => void shutdown());

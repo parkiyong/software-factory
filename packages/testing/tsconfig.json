@@ -13,7 +13,7 @@
     { "path": "../driver" },
     { "path": "../events" },
     { "path": "../git-host" },
-    { "path": "../queue" },
+    { "path": "../workflows" },
     { "path": "../sandbox" },
     { "path": "../sources" }
   ]

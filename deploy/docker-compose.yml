@@ -1,10 +1,65 @@
 services:
+  postgres:
+    image: postgres:15.6
+    container_name: factory-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-factory}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      POSTGRES_DB: "${POSTGRES_DB:-factory}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
+    networks:
+      - factory-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-factory} -d ${POSTGRES_DB:-factory}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  hatchet-lite:
+    image: ghcr.io/hatchet-dev/hatchet/hatchet-lite:v0.123.4
+    container_name: factory-hatchet
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${HATCHET_PORT:-8888}:8888"
+    environment:
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-factory}:${POSTGRES_PASSWORD}@postgres:5432/hatchet?sslmode=disable"
+      SERVER_URL: "${HATCHET_DASHBOARD_URL:-http://localhost:8888}"
+      SERVER_PORT: "8888"
+      SERVER_GRPC_PORT: "7077"
+      SERVER_GRPC_BIND_ADDRESS: "0.0.0.0"
+      SERVER_GRPC_BROADCAST_ADDRESS: "hatchet-lite:7077"
+      SERVER_GRPC_INSECURE: "t"
+      SERVER_AUTH_COOKIE_INSECURE: "${HATCHET_COOKIE_INSECURE:-t}"
+      SERVER_DEFAULT_TENANT_NAME: "Software Factory"
+      SERVER_DEFAULT_TENANT_SLUG: "factory"
+      SERVER_DEFAULT_ENGINE_VERSION: "V1"
+      SERVER_INTERNAL_CLIENT_INTERNAL_GRPC_BROADCAST_ADDRESS: "hatchet-lite:7077"
+    networks:
+      - factory-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8888/api/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+
   web:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.web
     container_name: factory-web
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      hatchet-lite:
+        condition: service_healthy
     ports:
       - "${FACTORY_PORT:-3000}:3000"
     environment:
@@ -15,8 +70,13 @@ services:
       FACTORY_ENCRYPTION_KEY: "${FACTORY_ENCRYPTION_KEY:?Set FACTORY_ENCRYPTION_KEY in .env}"
       FACTORY_ENCRYPTION_KEY_PREVIOUS: "${FACTORY_ENCRYPTION_KEY_PREVIOUS:-}"
       INTERNAL_RPC_SECRET: "${INTERNAL_RPC_SECRET:?Set INTERNAL_RPC_SECRET in .env}"
-      DATABASE_PATH: "/data/factory.db"
-      WEB_INTERNAL_URL: "http://web:3000"
+      DATABASE_URL: "${DATABASE_URL:-postgresql://${POSTGRES_USER:-factory}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-factory}}"
+      HATCHET_CLIENT_TOKEN: "${HATCHET_CLIENT_TOKEN:-}"
+      HATCHET_CLIENT_HOST_PORT: "${HATCHET_CLIENT_HOST_PORT:-hatchet-lite:7077}"
+      HATCHET_CLIENT_API_URL: "${HATCHET_CLIENT_API_URL:-http://hatchet-lite:8888}"
+      HATCHET_CLIENT_TLS_STRATEGY: "${HATCHET_CLIENT_TLS_STRATEGY:-none}"
+      HATCHET_CLIENT_NAMESPACE: "${HATCHET_CLIENT_NAMESPACE:-factory_}"
+      HATCHET_DASHBOARD_URL: "${HATCHET_DASHBOARD_URL:-http://localhost:8888}"
       WORKER_INTERNAL_URL: "http://worker:4000"
       FACTORY_MAX_CONCURRENT_JOBS: "${FACTORY_MAX_CONCURRENT_JOBS:-4}"
       FACTORY_MIN_DISK_FREE_PCT: "${FACTORY_MIN_DISK_FREE_PCT:-15}"
@@ -25,9 +85,7 @@ services:
       FACTORY_TRUST_PROXY_HEADERS: "${FACTORY_TRUST_PROXY_HEADERS:-false}"
       HTTP_PROXY: "${HTTP_PROXY:-}"
       HTTPS_PROXY: "${HTTPS_PROXY:-}"
-      NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,web,worker}"
-    volumes:
-      - factory_data:/data
+      NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,postgres,hatchet-lite,web,worker}"
     networks:
       - factory-net
     healthcheck:
@@ -43,6 +101,11 @@ services:
       dockerfile: deploy/Dockerfile.worker
     container_name: factory-worker
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      hatchet-lite:
+        condition: service_healthy
     environment:
       NODE_ENV: production
       WORKER_INTERNAL_PORT: "4000"
@@ -50,9 +113,13 @@ services:
       FACTORY_ENCRYPTION_KEY: "${FACTORY_ENCRYPTION_KEY:?Set FACTORY_ENCRYPTION_KEY in .env}"
       FACTORY_ENCRYPTION_KEY_PREVIOUS: "${FACTORY_ENCRYPTION_KEY_PREVIOUS:-}"
       INTERNAL_RPC_SECRET: "${INTERNAL_RPC_SECRET:?Set INTERNAL_RPC_SECRET in .env}"
-      DATABASE_PATH: "/data/factory.db"
-      WEB_INTERNAL_URL: "http://web:3000"
-      WORKER_INTERNAL_URL: "http://worker:4000"
+      DATABASE_URL: "${DATABASE_URL:-postgresql://${POSTGRES_USER:-factory}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-factory}}"
+      HATCHET_CLIENT_TOKEN: "${HATCHET_CLIENT_TOKEN:?Run ./scripts/init-hatchet-token.sh to set HATCHET_CLIENT_TOKEN}"
+      HATCHET_CLIENT_HOST_PORT: "${HATCHET_CLIENT_HOST_PORT:-hatchet-lite:7077}"
+      HATCHET_CLIENT_API_URL: "${HATCHET_CLIENT_API_URL:-http://hatchet-lite:8888}"
+      HATCHET_CLIENT_TLS_STRATEGY: "${HATCHET_CLIENT_TLS_STRATEGY:-none}"
+      HATCHET_CLIENT_NAMESPACE: "${HATCHET_CLIENT_NAMESPACE:-factory_}"
+      HATCHET_DASHBOARD_URL: "${HATCHET_DASHBOARD_URL:-http://localhost:8888}"
       SANDBOX_PROVIDER: "${SANDBOX_PROVIDER:-docker}"
       SANDBOX_DOCKER_RUNTIME: "${SANDBOX_DOCKER_RUNTIME:-}"
       SANDBOX_CPU_CORES: "${SANDBOX_CPU_CORES:-2}"
@@ -64,9 +131,8 @@ services:
       FACTORY_RETENTION_DAYS: "${FACTORY_RETENTION_DAYS:-90}"
       HTTP_PROXY: "${HTTP_PROXY:-}"
       HTTPS_PROXY: "${HTTPS_PROXY:-}"
-      NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,web,worker}"
+      NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1,postgres,hatchet-lite,web,worker}"
     volumes:
-      - factory_data:/data
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - factory-net
@@ -78,7 +144,7 @@ services:
       start_period: 15s
 
 volumes:
-  factory_data:
+  postgres_data:
     driver: local
 
 networks:

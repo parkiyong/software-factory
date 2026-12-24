@@ -189,3 +189,15 @@ export function nextJobStep(p: JobProgress, nowMs: number): JobStep {
 
   return { kind: "wait", wakeAfterMs: 60_000, reason: "idle" };
 }
+
+export function isTerminalWait(
+  step: JobStep,
+  p: Pick<JobProgress, "sandboxId" | "sandboxState">,
+): boolean {
+  if (step.kind !== "wait") return false;
+  if (step.reason === "done") return true;
+  if (step.reason === "failed_retention" && (!p.sandboxId || p.sandboxState === "terminated")) {
+    return true;
+  }
+  return false;
+}

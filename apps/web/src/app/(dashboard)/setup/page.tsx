@@ -7,8 +7,8 @@ import { loadSetupSteps } from "@/services";
 
 export const dynamic = "force-dynamic";
 
-export default function SetupPage() {
-  const steps = loadSetupSteps();
+export default async function SetupPage() {
+  const steps = await loadSetupSteps();
   return (
     <Page title="Setup checklist" width="3xl">
       <div className="space-y-3">

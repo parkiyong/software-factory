@@ -5,8 +5,8 @@ export const dynamic = "force-dynamic";
 
 export async function GET(): Promise<NextResponse> {
   try {
-    const s = getServices();
-    s.fdb.sqlite.prepare("SELECT 1").get();
+    const s = await getServices();
+    await s.fdb.queryOne("SELECT 1 AS ok");
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(

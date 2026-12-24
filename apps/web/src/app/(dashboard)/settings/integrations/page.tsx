@@ -3,9 +3,8 @@ import { loadGitHubMeta, loadTeamsMeta } from "@/services";
 
 export const dynamic = "force-dynamic";
 
-export default function IntegrationsPage() {
-  const gh = loadGitHubMeta();
-  const teams = loadTeamsMeta();
+export default async function IntegrationsPage() {
+  const [gh, teams] = await Promise.all([loadGitHubMeta(), loadTeamsMeta()]);
   return (
     <IntegrationsClient
       github={{
