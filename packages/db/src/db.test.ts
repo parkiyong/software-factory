@@ -159,12 +159,24 @@ describe("@factory/db (PostgreSQL)", () => {
     try {
       const key1 = "c".repeat(64);
       const key2 = "d".repeat(64);
-      const sealedGh = seal(key1, "github_app:default", JSON.stringify({ privateKeyPem: "pem-1" }));
+      // Case 1: legacy AAD (github_app.sealed_secrets) under the *current* key must still migrate to github_app:default.
+      const legacySameKey = seal(key2, "github_app.sealed_secrets", JSON.stringify({ privateKeyPem: "pem-legacy" }));
       await fdb.query(
         `INSERT INTO github_app (id, app_id, slug, html_url, owner_login, client_id, sealed_secrets, created_at_ms)
          VALUES ('default', 123, 'factory-app', 'https://github.com/apps/factory-app', 'acme', 'cid', $1, $2)`,
-        [sealedGh, Date.now()],
+        [legacySameKey, Date.now()],
       );
+      expect(await resealAll(fdb, { current: key2 })).toEqual({ updated: 1, current: 0 });
+      const migratedRow = await fdb.queryOne<{ sealed_secrets: string }>(
+        "SELECT sealed_secrets FROM github_app WHERE id = 'default'",
+      );
+      expect(JSON.parse(openSealed({ current: key2 }, "github_app:default", migratedRow!.sealed_secrets))).toEqual({
+        privateKeyPem: "pem-legacy",
+      });
+
+      // Case 2: key rotation from key1 -> key2 with github_app:default AAD.
+      const sealedGh = seal(key1, "github_app:default", JSON.stringify({ privateKeyPem: "pem-1" }));
+      await fdb.query("UPDATE github_app SET sealed_secrets = $1 WHERE id = 'default'", [sealedGh]);
       const rotated = await resealAll(fdb, { current: key2, previous: key1 });
       expect(rotated).toEqual({ updated: 1, current: 0 });
       const ghRow = await fdb.queryOne<{ sealed_secrets: string }>(

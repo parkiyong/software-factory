@@ -663,16 +663,22 @@ export async function resealAll(
         `SELECT ${t.pk} AS id, ${t.col} AS val FROM ${t.table} WHERE ${t.col} IS NOT NULL`,
       );
       for (const row of rows) {
-        if (!needsReseal(ring.current, row.val)) {
-          current++;
-          continue;
-        }
         const aad = t.aadFor(row.id);
         let plaintext: string;
         try {
           plaintext = openSealed(ring, aad, row.val);
+          if (!needsReseal(ring.current, row.val)) {
+            current++;
+            continue;
+          }
         } catch (err) {
-          if (!t.fallbackAad) throw err;
+          if (!t.fallbackAad) {
+            if (!needsReseal(ring.current, row.val)) {
+              current++;
+              continue;
+            }
+            throw err;
+          }
           plaintext = openSealed(ring, t.fallbackAad, row.val);
         }
         const next = seal(ring.current, aad, plaintext);
