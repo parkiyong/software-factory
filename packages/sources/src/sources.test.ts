@@ -13,10 +13,10 @@ describe("@factory/sources", () => {
     });
   });
 
-  it("claims jobs idempotently and refuses pruned jobs", () => {
-    const tmp = createTempDatabase("factory-src-test-");
+  it("claims jobs idempotently and refuses pruned jobs", async () => {
+    const tmp = await createTempDatabase();
     try {
-      const r1 = claimJob(
+      const r1 = await claimJob(
         tmp.fdb,
         {
           source: "github",
@@ -34,7 +34,7 @@ describe("@factory/sources", () => {
       if (r1.kind !== "claimed") return;
       expect(r1.duplicate).toBe(false);
 
-      const r2 = claimJob(
+      const r2 = await claimJob(
         tmp.fdb,
         {
           source: "github",
@@ -49,14 +49,12 @@ describe("@factory/sources", () => {
       );
       expect(r2).toEqual({ kind: "claimed", jobId: r1.jobId, jobKey: "GH-42", duplicate: true });
 
-      tmp.fdb.sqlite
-        .prepare(
-          `INSERT INTO pruned_jobs (id, source, external_id, repo, title, harness, stage, attempts, claimed_at_ms, pruned_at_ms)
-           VALUES ('job_old', 'github', 'org/app#99', 'org/app', 'Old', 'claude', 'merged', 1, 1, 2)`,
-        )
-        .run();
+      await tmp.fdb.query(
+        `INSERT INTO pruned_jobs (id, source, external_id, repo, title, harness, stage, attempts, claimed_at_ms, pruned_at_ms)
+         VALUES ('job_old', 'github', 'org/app#99', 'org/app', 'Old', 'claude', 'merged', 1, 1, 2)`,
+      );
 
-      const refused = claimJob(
+      const refused = await claimJob(
         tmp.fdb,
         {
           source: "github",
@@ -71,7 +69,7 @@ describe("@factory/sources", () => {
       );
       expect(refused).toEqual({ kind: "refused", reason: "job_pruned" });
     } finally {
-      tmp.cleanup();
+      await tmp.cleanup();
     }
   });
 });

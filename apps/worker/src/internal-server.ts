@@ -1,6 +1,5 @@
 import http from "node:http";
 import { SandboxId } from "@factory/core";
-import type { TaskRunner } from "@factory/queue";
 import { z } from "zod";
 import type { WorkerDeps } from "./services.js";
 
@@ -38,7 +37,7 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
 
 export function startInternalServer(
   deps: WorkerDeps,
-  runner: TaskRunner,
+  workerId: string,
   opts: { port?: number; secret?: string } = {},
 ): http.Server {
   const port = opts.port ?? (Number(process.env.WORKER_INTERNAL_PORT ?? 4000) || 4000);
@@ -48,8 +47,8 @@ export function startInternalServer(
     const urlPath = (req.url ?? "/").split("?")[0];
     if (req.method === "GET" && urlPath === "/internal/health") {
       try {
-        deps.fdb.sqlite.prepare("SELECT 1").get();
-        sendJson(res, 200, { ok: true, workerId: runner.workerId });
+        await deps.fdb.queryOne("SELECT 1 AS ok");
+        sendJson(res, 200, { ok: true, workerId });
       } catch (err) {
         sendJson(res, 500, { ok: false, error: String(err) });
       }
@@ -62,26 +61,12 @@ export function startInternalServer(
     }
 
     try {
-      if (req.method === "POST" && urlPath === "/internal/task-ping") {
-        runner.wake();
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      if (req.method === "POST" && urlPath === "/internal/task-cancel") {
-        const body = (await readJson(req)) as { runId?: string };
-        const aborted = body.runId ? runner.cancelLocal(body.runId) : false;
-        sendJson(res, 200, { ok: true, aborted });
-        return;
-      }
-
       if (req.method === "POST" && urlPath === "/internal/lens") {
         const body = LensRequest.parse(await readJson(req));
-        const attempt = deps.fdb.sqlite
-          .prepare(
-            "SELECT sandbox_id, sandbox_state FROM attempts WHERE job_id = ? ORDER BY attempt DESC LIMIT 1",
-          )
-          .get(body.jobId) as { sandbox_id: string | null; sandbox_state: string } | undefined;
+        const attempt = await deps.fdb.queryOne<{ sandbox_id: string | null; sandbox_state: string }>(
+          "SELECT sandbox_id, sandbox_state FROM attempts WHERE job_id = $1 ORDER BY attempt DESC LIMIT 1",
+          [body.jobId],
+        );
 
         if (!attempt?.sandbox_id) {
           sendJson(res, 404, { ok: false, refusal: "no_sandbox", detail: "No sandbox exists for this job yet." });

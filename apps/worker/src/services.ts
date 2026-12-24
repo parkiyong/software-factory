@@ -5,19 +5,24 @@ import {
   keyRingFromEnv,
   openDatabase,
   openSealed,
-  setOnCommitHook,
   type FactoryDb,
   type KeyRing,
 } from "@factory/db";
 import { DriverHost, type DriverHostOptions } from "@factory/driver/host";
 import { GitHubAppAdapter, type GitHostAdapter } from "@factory/git-host";
-import { SqliteTaskQueue } from "@factory/queue";
 import { DockerSandboxProvider, type SandboxProvider } from "@factory/sandbox";
 import { DashboardSourceAdapter, GitHubIssuesSourceAdapter, SourceRegistry } from "@factory/sources";
+import {
+  createHatchetClient,
+  HatchetWorkflowClient,
+  type HatchetClient,
+  type WorkflowClient,
+} from "@factory/workflows";
 
 export interface WorkerDeps {
   fdb: FactoryDb;
-  queue: SqliteTaskQueue;
+  hatchet: HatchetClient;
+  workflows: WorkflowClient;
   sandboxes: SandboxProvider;
   gitHost: GitHostAdapter | null;
   sources: SourceRegistry;
@@ -30,39 +35,52 @@ export interface WorkerDeps {
   retentionDays: number;
   driverHostFor: (sandboxId: SandboxId) => DriverHost;
   driverOptsFor?: (sandboxId: SandboxId) => DriverHostOptions;
-  notifyWebEvents: () => void;
   turnCommandOverride?: (harness: string) => { command: string; args: string[] } | undefined;
 }
 
-export function loadConfiguredGitHub(fdb: FactoryDb, ring: KeyRing): GitHubAppAdapter | null {
-  const row = fdb.sqlite.prepare("SELECT * FROM github_app WHERE id = 'default'").get() as
-    | {
-        app_id: number;
-        installation_id: number | null;
-        sealed_secrets: string;
-      }
-    | undefined;
+export async function loadConfiguredGitHub(fdb: FactoryDb, ring: KeyRing): Promise<GitHubAppAdapter | null> {
+  const row = await fdb.queryOne<{
+    app_id: number | string;
+    installation_id: number | string | null;
+    sealed_secrets: string;
+  }>("SELECT app_id, installation_id, sealed_secrets FROM github_app WHERE id = 'default'");
   if (!row || !row.installation_id) return null;
   try {
-    const secrets = JSON.parse(openSealed(ring, "github_app.sealed_secrets", row.sealed_secrets)) as {
+    const secrets = JSON.parse(openSealed(ring, "github_app:default", row.sealed_secrets)) as {
       privateKeyPem: string;
       webhookSecret?: string;
     };
     return new GitHubAppAdapter({
-      appId: row.app_id,
-      installationId: row.installation_id,
+      appId: Number(row.app_id),
+      installationId: Number(row.installation_id),
       privateKeyPem: secrets.privateKeyPem,
       webhookSecret: secrets.webhookSecret,
     });
   } catch {
-    return null;
+    try {
+      // Backwards-compatible AAD fallback in case row was sealed with legacy AAD.
+      const secrets = JSON.parse(openSealed(ring, "github_app.sealed_secrets", row.sealed_secrets)) as {
+        privateKeyPem: string;
+        webhookSecret?: string;
+      };
+      return new GitHubAppAdapter({
+        appId: Number(row.app_id),
+        installationId: Number(row.installation_id),
+        privateKeyPem: secrets.privateKeyPem,
+        webhookSecret: secrets.webhookSecret,
+      });
+    } catch {
+      return null;
+    }
   }
 }
 
-export function loadConfiguredTeams(fdb: FactoryDb, ring: KeyRing): TeamsChatAdapter {
-  const row = fdb.sqlite.prepare("SELECT * FROM chat_connections WHERE kind = 'teams' AND enabled = 1").get() as
-    | { mode: "outbound_webhook" | "bot"; config_json: string; sealed_secrets: string }
-    | undefined;
+export async function loadConfiguredTeams(fdb: FactoryDb, ring: KeyRing): Promise<TeamsChatAdapter> {
+  const row = await fdb.queryOne<{
+    mode: "outbound_webhook" | "bot";
+    config_json: string;
+    sealed_secrets: string;
+  }>("SELECT mode, config_json, sealed_secrets FROM chat_connections WHERE kind = 'teams' AND enabled = TRUE");
   if (!row) return new TeamsChatAdapter(null);
   try {
     const cfg = JSON.parse(row.config_json) as Partial<TeamsConfig>;
@@ -77,37 +95,33 @@ export function loadConfiguredTeams(fdb: FactoryDb, ring: KeyRing): TeamsChatAda
   }
 }
 
-export function createDefaultWorkerDeps(env: Record<string, string | undefined> = process.env): WorkerDeps {
-  const dbPath = env.DATABASE_PATH ?? "/data/factory.db";
-  const fdb = openDatabase(dbPath);
+export async function createDefaultWorkerDeps(
+  env: Record<string, string | undefined> = process.env,
+): Promise<WorkerDeps> {
+  const databaseUrl = env.DATABASE_URL ?? "postgresql://factory:factory@postgres:5432/factory";
+  const fdb = openDatabase(databaseUrl);
   const keyRing = keyRingFromEnv({
     FACTORY_ENCRYPTION_KEY:
       env.FACTORY_ENCRYPTION_KEY || crypto.createHash("sha256").update("dev-fallback-key").digest("hex"),
     FACTORY_ENCRYPTION_KEY_PREVIOUS: env.FACTORY_ENCRYPTION_KEY_PREVIOUS,
   });
-  const rpcSecret = env.INTERNAL_RPC_SECRET ?? "";
-  const webInternalUrl = (env.WEB_INTERNAL_URL ?? "http://web:3000").replace(/\/+$/, "");
 
-  const notifyWebEvents = () => {
-    void fetch(`${webInternalUrl}/api/internal/events-ping`, {
-      method: "POST",
-      headers: rpcSecret ? { authorization: `Bearer ${rpcSecret}` } : {},
-    }).catch(() => {});
-  };
+  const hatchet = createHatchetClient(env);
+  const workflows = new HatchetWorkflowClient(hatchet, {
+    dashboardUrl: env.HATCHET_DASHBOARD_URL ?? null,
+  });
 
-  setOnCommitHook(() => notifyWebEvents());
-
-  const queue = new SqliteTaskQueue(fdb);
   const sandboxes = new DockerSandboxProvider();
-  const gitHost = loadConfiguredGitHub(fdb, keyRing);
+  const gitHost = await loadConfiguredGitHub(fdb, keyRing);
   const sources = new SourceRegistry()
     .register(new DashboardSourceAdapter())
     .register(new GitHubIssuesSourceAdapter(gitHost));
-  const chat = new DefaultChatRegistry().register(loadConfiguredTeams(fdb, keyRing));
+  const chat = new DefaultChatRegistry().register(await loadConfiguredTeams(fdb, keyRing));
 
   return {
     fdb,
-    queue,
+    hatchet,
+    workflows,
     sandboxes,
     gitHost,
     sources,
@@ -115,10 +129,9 @@ export function createDefaultWorkerDeps(env: Record<string, string | undefined> 
     keyRing,
     publicUrl: (env.FACTORY_PUBLIC_URL ?? "http://localhost:3000").replace(/\/+$/, ""),
     minDiskFreePct: Number(env.FACTORY_MIN_DISK_FREE_PCT ?? 15) || 15,
-    baseImageRef: env.FACTORY_BASE_IMAGE ?? "node:26-bookworm-slim",
+    baseImageRef: env.FACTORY_BASE_IMAGE ?? "node:22-bookworm-slim",
     archiveAfterDays: Number(env.FACTORY_ARCHIVE_AFTER_DAYS ?? 7) || 7,
     retentionDays: Number(env.FACTORY_RETENTION_DAYS ?? 90) || 90,
     driverHostFor: (sandboxId: SandboxId) => new DriverHost(sandboxes, sandboxId),
-    notifyWebEvents,
   };
 }
