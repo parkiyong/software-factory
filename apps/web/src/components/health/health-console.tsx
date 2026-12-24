@@ -16,7 +16,7 @@ import { useNow } from "@/live/use-now";
 import type { HealthPageData, SnapshotBuildBar } from "@/services";
 
 const LABELS: Record<HealthSection, string> = {
-  reconcile: "Reconcile & Queue",
+  reconcile: "Workflows & Engine",
   sources: "Sources & Chat",
   harnesses: "Harnesses",
   sandboxes: "Sandboxes & Disk",
@@ -138,7 +138,17 @@ export function HealthConsole({ data }: { data: HealthPageData }) {
                   <>
                     <div>Last tick: {r.reconcileAtMs ? formatRelativeAge(r.reconcileAtMs, now) : "never"}</div>
                     <div>Pending/running tasks: {r.pendingTasks}</div>
-                    <div>SQLite DB: {formatBytes(r.sqliteSizeBytes)} · WAL: {formatBytes(r.walSizeBytes)}</div>
+                    <div>PostgreSQL DB: {formatBytes(r.dbSizeBytes)}</div>
+                    {r.hatchetDashboardUrl && (
+                      <a
+                        href={r.hatchetDashboardUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-2 inline-block text-primary-text hover:underline"
+                      >
+                        Open Hatchet UI ↗
+                      </a>
+                    )}
                   </>
                 )}
                 {selectedKey === "sources" && (

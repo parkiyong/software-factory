@@ -147,8 +147,8 @@ describe("@factory/web dashboard", () => {
         lastSweepAtMs: Date.now(),
         diskFreePct: 70,
         minDiskFreePct: 15,
-        sqliteSizeBytes: 1024,
-        walSizeBytes: 512,
+        dbSizeBytes: 2048,
+        hatchetDashboardUrl: "http://localhost:8888",
         baseSnapshot: { status: "missing", consecutiveFailures: 0, lastError: null, updatedAtMs: null },
         warmSnapshots: [],
       },
@@ -157,6 +157,7 @@ describe("@factory/web dashboard", () => {
       warmBarsByRepo: {},
     };
     render(wrapProviders(<HealthConsole data={data} />));
+    expect(screen.getByText("Open Hatchet UI ↗")).toBeTruthy();
     fireEvent.keyDown(window, { key: "3" });
     expect(screen.getByText("Connected harnesses: 0")).toBeTruthy();
   });

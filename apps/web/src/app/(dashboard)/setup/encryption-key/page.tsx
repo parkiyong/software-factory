@@ -18,7 +18,7 @@ export default function EncryptionKeySetupPage() {
         <CardHeader>
           <CardTitle>Back up FACTORY_ENCRYPTION_KEY</CardTitle>
           <CardDescription>
-            Secrets, harness credentials, and GitHub App private keys in SQLite are sealed with AES-256-GCM using FACTORY_ENCRYPTION_KEY.
+            Secrets, harness credentials, and GitHub App private keys in PostgreSQL are sealed with AES-256-GCM using FACTORY_ENCRYPTION_KEY.
             For safety, the key itself is never displayed here.
           </CardDescription>
         </CardHeader>

@@ -4,12 +4,12 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: path.join(import.meta.dirname, "../.."),
-  serverExternalPackages: ["node:sqlite", "drizzle-orm"],
+  serverExternalPackages: ["pg", "drizzle-orm", "@hatchet-dev/typescript-sdk", "@grpc/grpc-js"],
   transpilePackages: [
     "@factory/core",
     "@factory/events",
     "@factory/db",
-    "@factory/queue",
+    "@factory/workflows",
     "@factory/git-host",
     "@factory/sources",
     "@factory/chat",

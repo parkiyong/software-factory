@@ -209,7 +209,7 @@ export async function loadJobProgress(deps: WorkerDeps, jobId: string): Promise<
       githubChecksGreen: ciStatus === "green",
       recipeChecksPassed: attempt?.checks_status === "passed" || attempt?.checks_status === null,
       mergeableClean: true,
-      requiredReviewMet: !Boolean(repoRow?.require_review),
+      requiredReviewMet: !repoRow?.require_review,
       takenOver: job.driver !== null,
       unpushedCommands: Number(job.commands_unpushed ?? 0),
     },

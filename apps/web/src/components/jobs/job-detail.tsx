@@ -105,6 +105,17 @@ export function JobDetail({
                   <ExternalLinkIcon className="h-3 w-3" />
                 </a>
               )}
+              {initial.workflowRunId && initial.hatchetDashboardUrl && (
+                <a
+                  href={`${initial.hatchetDashboardUrl.replace(/\/+$/, "")}/workflow-runs/${encodeURIComponent(initial.workflowRunId)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="focus-ring inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 font-mono text-[11px] hover:text-foreground"
+                >
+                  Workflow trace
+                  <ExternalLinkIcon className="h-3 w-3" />
+                </a>
+              )}
               {initial.checks && (
                 <Badge variant={initial.checks.status === "passed" ? "success" : initial.checks.status === "failed" ? "destructive" : "default"}>
                   Checks {initial.checks.passed}/{initial.checks.total}

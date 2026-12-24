@@ -15,7 +15,7 @@ export async function runMigrations(
   fdb: FactoryDb,
   migrationsDir = defaultMigrationsDir(),
 ): Promise<string[]> {
-  if (!fs.existsSync(migrationsDir)) {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ migrationsDir)) {
     throw new Error(`migrations directory not found: ${migrationsDir}`);
   }
 
@@ -36,14 +36,14 @@ export async function runMigrations(
     const applied = new Set(appliedRows.map((row) => row.id));
 
     const files = fs
-      .readdirSync(migrationsDir)
+      .readdirSync(/*turbopackIgnore: true*/ migrationsDir)
       .filter((f) => f.endsWith(".sql"))
       .sort((a, b) => a.localeCompare(b));
 
     const newlyApplied: string[] = [];
     for (const file of files) {
       if (applied.has(file)) continue;
-      const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
+      const sql = fs.readFileSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ migrationsDir, file), "utf8");
       await fdb.transaction(async (tx) => {
         await tx.exec(sql);
         await tx.query(

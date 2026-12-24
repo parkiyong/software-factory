@@ -20,7 +20,7 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ path: string[] }> },
 ): Promise<Response> {
-  const s = getServices();
+  const s = await getServices();
   const token =
     request.headers.get("x-factory-turn-token") ??
     (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");

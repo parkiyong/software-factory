@@ -10,14 +10,15 @@ export async function GET(
   context: { params: Promise<{ id: string; blob: string }> },
 ): Promise<Response> {
   const { id, blob } = await context.params;
-  const s = getServices();
+  const s = await getServices();
 
-  const job = s.fdb.sqlite.prepare("SELECT repo FROM jobs WHERE id = ?").get(id) as { repo: string } | undefined;
+  const job = await s.fdb.queryOne<{ repo: string }>("SELECT repo FROM jobs WHERE id = $1", [id]);
   if (!job) return NextResponse.json({ error: "job_not_found" }, { status: 404 });
 
-  const attempts = s.fdb.sqlite
-    .prepare("SELECT evidence_json FROM attempts WHERE job_id = ? AND evidence_json IS NOT NULL")
-    .all(id) as Array<{ evidence_json: string }>;
+  const attempts = await s.fdb.query<{ evidence_json: string }>(
+    "SELECT evidence_json FROM attempts WHERE job_id = $1 AND evidence_json IS NOT NULL",
+    [id],
+  );
 
   let matched: { blobSha: string; sha256: string } | null = null;
   for (const a of attempts) {
@@ -34,7 +35,7 @@ export async function GET(
     return NextResponse.json({ error: "evidence_not_found" }, { status: 404 });
   }
 
-  const gh = loadGitHubAdapter();
+  const gh = await loadGitHubAdapter();
   if (!gh) {
     return NextResponse.json({ error: "github_not_configured" }, { status: 503 });
   }

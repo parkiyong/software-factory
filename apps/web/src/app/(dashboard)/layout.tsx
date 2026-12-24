@@ -10,14 +10,17 @@ import { getServices, loadSetupSteps } from "@/services";
 export const dynamic = "force-dynamic";
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
-  const s = getServices();
+  const s = await getServices();
   const jar = await cookies();
   const sidebarCollapsed = jar.get("sidebar_state")?.value === "collapsed";
-  const initialCards = listBoard(s.fdb, Date.now());
-  const settings = loadSettings(s.fdb);
-  const setupSteps = loadSetupSteps();
-  const initialSeq = latestEventSeq(s.fdb);
-  const { operator, proxyManaged } = await resolveOperator();
+  const [initialCards, settings, setupSteps, initialSeq, { operator, proxyManaged }] =
+    await Promise.all([
+      listBoard(s.fdb, Date.now()),
+      loadSettings(s.fdb),
+      loadSetupSteps(),
+      latestEventSeq(s.fdb),
+      resolveOperator(),
+    ]);
 
   return (
     <BoardProvider

@@ -75,9 +75,15 @@ export function openDatabase(connectionString = process.env.DATABASE_URL ?? "pos
     dialect: "postgres",
     connectionString,
     db,
-    query: rootExec.query,
-    queryOne: rootExec.queryOne,
-    exec: rootExec.exec,
+    query: <T extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+      params?: readonly unknown[],
+    ) => rootExec.query<T>(sql, params),
+    queryOne: <T extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+      params?: readonly unknown[],
+    ) => rootExec.queryOne<T>(sql, params),
+    exec: (sql: string) => rootExec.exec(sql),
     async transaction<T>(fn: (tx: QueryExecutor) => Promise<T>): Promise<T> {
       const client = await pool.connect();
       try {
@@ -201,9 +207,15 @@ export async function openPgliteDatabase(dataDir?: string): Promise<FactoryDb> {
     dialect: "pglite",
     connectionString: dataDir ? `pglite://${dataDir}` : "pglite://memory",
     db,
-    query: rootExec.query,
-    queryOne: rootExec.queryOne,
-    exec: rootExec.exec,
+    query: <T extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+      params?: readonly unknown[],
+    ) => rootExec.query<T>(sql, params),
+    queryOne: <T extends Record<string, unknown> = Record<string, unknown>>(
+      sql: string,
+      params?: readonly unknown[],
+    ) => rootExec.queryOne<T>(sql, params),
+    exec: (sql: string) => rootExec.exec(sql),
     async transaction<T>(fn: (tx: QueryExecutor) => Promise<T>): Promise<T> {
       let release!: () => void;
       const gate = new Promise<void>((r) => {

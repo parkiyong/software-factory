@@ -4,8 +4,9 @@ import { getServices } from "@/services";
 
 export const dynamic = "force-dynamic";
 
-export default function HarnessesPage() {
-  const connected = listConnections(getServices().fdb).map((c) => ({
+export default async function HarnessesPage() {
+  const s = await getServices();
+  const connected = (await listConnections(s.fdb)).map((c) => ({
     harness: c.harness,
     method: c.method,
     status: c.status,

@@ -11,6 +11,6 @@ export default async function SpendPage({
 }) {
   const sp = await searchParams;
   const period = resolveSpendPeriod(sp, Date.now());
-  const data = loadSpendData(period);
+  const data = await loadSpendData(period);
   return <SpendClient data={data} />;
 }

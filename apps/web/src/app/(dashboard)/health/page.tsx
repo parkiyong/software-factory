@@ -3,7 +3,7 @@ import { loadHealthData } from "@/services";
 
 export const dynamic = "force-dynamic";
 
-export default function HealthPage() {
-  const data = loadHealthData(Date.now());
+export default async function HealthPage() {
+  const data = await loadHealthData(Date.now());
   return <HealthConsole data={data} />;
 }
